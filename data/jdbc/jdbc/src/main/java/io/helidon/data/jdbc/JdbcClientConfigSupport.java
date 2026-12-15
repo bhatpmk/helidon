@@ -15,6 +15,7 @@
  */
 package io.helidon.data.jdbc;
 
+import java.time.Duration;
 import java.util.HashSet;
 import java.util.Objects;
 import java.util.Optional;
@@ -44,6 +45,7 @@ final class JdbcClientConfigSupport {
         validateClient(config.name(), config.dataSourceName());
         validateSources(config.connection(), config.dataSourceName(), config.dataSource());
         cachePolicy(config);
+        validateStatementSettings(config.statementFetchSize(), config.statementQueryTimeout());
     }
 
     /**
@@ -118,6 +120,15 @@ final class JdbcClientConfigSupport {
         return new JdbcClientImpl.CachePolicy(capacity, maxSqlLength);
     }
 
+    private static void validateStatementSettings(Optional<Integer> fetchSize, Optional<Duration> queryTimeout) {
+        try {
+            fetchSize.ifPresent(JdbcStatement::validateFetchSize);
+            queryTimeout.ifPresent(JdbcStatement::timeoutSeconds);
+        } catch (IllegalArgumentException failure) {
+            throw new DataException(failure.getMessage(), failure);
+        }
+    }
+
     /**
      * Validates client configuration supplied by the application.
      */
@@ -135,6 +146,7 @@ final class JdbcClientConfigSupport {
             Objects.requireNonNull(builder, "The JDBC client configuration builder must not be null.");
             validateClient(builder.name(), builder.dataSourceName());
             cachePolicy(builder.parameterCountCacheCapacity(), builder.parameterCountCacheMaxSqlLength());
+            validateStatementSettings(builder.statementFetchSize(), builder.statementQueryTimeout());
         }
     }
 }

@@ -184,6 +184,36 @@ public final class Jdbc {
     }
 
     /**
+     * Overrides the JDBC client's fetch size for an ordinary query.
+     */
+    @Target(ElementType.METHOD)
+    @Retention(RetentionPolicy.CLASS)
+    public @interface FetchSize {
+
+        /**
+         * Returns the number of rows to request per fetch. Zero tells the driver to ignore the fetch size hint.
+         *
+         * @return nonnegative fetch size
+         */
+        int value();
+    }
+
+    /**
+     * Overrides the JDBC client's statement execution timeout for a repository method.
+     */
+    @Target(ElementType.METHOD)
+    @Retention(RetentionPolicy.CLASS)
+    public @interface QueryTimeout {
+
+        /**
+         * Returns the timeout in whole seconds. Zero requests no query timeout.
+         *
+         * @return nonnegative timeout
+         */
+        int seconds();
+    }
+
+    /**
      * Selects an application row mapper for query or generated key rows.
      * <p>
      * With a mapper class, generated code injects that exact service type.

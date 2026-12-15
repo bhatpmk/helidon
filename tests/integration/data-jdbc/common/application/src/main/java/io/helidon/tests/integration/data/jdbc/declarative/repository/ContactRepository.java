@@ -46,6 +46,15 @@ public interface ContactRepository {
     List<ContactView> findAll();
 
     /**
+     * Returns all contacts in identifier order using a small fetch size.
+     *
+     * @return contacts
+     */
+    @Jdbc.Statement(TestSql.FIND_ALL)
+    @Jdbc.FetchSize(2)
+    List<ContactView> findAllWithSmallFetchSize();
+
+    /**
      * Returns records with projection order and label case differing from record components.
      *
      * @return contacts
@@ -442,6 +451,18 @@ public interface ContactRepository {
     @Jdbc.Statement(TestSql.RENAME)
     @Jdbc.Execution(Jdbc.ExecutionType.UPDATE)
     int rename(String name, long id);
+
+    /**
+     * Renames one contact with a one second query timeout.
+     *
+     * @param name replacement name
+     * @param id contact identifier
+     * @return update count
+     */
+    @Jdbc.Statement(TestSql.RENAME)
+    @Jdbc.Execution(Jdbc.ExecutionType.UPDATE)
+    @Jdbc.QueryTimeout(seconds = 1)
+    int renameWithQueryTimeout(String name, long id);
 
     /**
      * Renames every contact and returns a large count.

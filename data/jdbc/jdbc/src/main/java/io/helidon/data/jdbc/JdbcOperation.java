@@ -34,6 +34,8 @@ import io.helidon.data.jdbc.lexical.JdbcSqlScanner;
  */
 final class JdbcOperation {
 
+    static final int ABSENT_SETTING = -1;
+
     // Named markers have already been rewritten before this operation is created.
     private final String sql;
 
@@ -41,6 +43,8 @@ final class JdbcOperation {
     private final Bind[] binds;
 
     private final JdbcPreparationPlan preparationPlan;
+    private final int fetchSize;
+    private final int queryTimeoutSeconds;
 
     /**
      * Creates an immutable operation snapshot.
@@ -52,9 +56,19 @@ final class JdbcOperation {
     JdbcOperation(String sql,
                   Bind[] binds,
                   JdbcPreparationPlan preparationPlan) {
+        this(sql, binds, preparationPlan, ABSENT_SETTING, ABSENT_SETTING);
+    }
+
+    JdbcOperation(String sql,
+                  Bind[] binds,
+                  JdbcPreparationPlan preparationPlan,
+                  int fetchSize,
+                  int queryTimeoutSeconds) {
         this.sql = sql;
         this.binds = binds;
         this.preparationPlan = preparationPlan;
+        this.fetchSize = fetchSize;
+        this.queryTimeoutSeconds = queryTimeoutSeconds;
     }
 
     /**
@@ -94,6 +108,14 @@ final class JdbcOperation {
      */
     String sql() {
         return sql;
+    }
+
+    int fetchSize() {
+        return fetchSize;
+    }
+
+    int queryTimeoutSeconds() {
+        return queryTimeoutSeconds;
     }
 
     /**

@@ -16,9 +16,13 @@
 package io.helidon.data.jdbc.codegen;
 
 import java.io.IOException;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
+import java.util.function.Supplier;
 
 import io.helidon.builder.api.RuntimeType;
 import io.helidon.codegen.apt.AptProcessor;
@@ -35,12 +39,20 @@ import io.helidon.service.registry.Service;
 import io.helidon.transaction.Tx;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
 
 import static org.hamcrest.CoreMatchers.containsString;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.stringContainsInOrder;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class JdbcPrecompiledParentGenerationTest {
+    private static final String TIMEOUT_HOLDER_NAME = "TimeoutRepository__JdbcTimeouts";
 
     /**
      * Proves JDBC generation retains the complete contracts of inherited
@@ -62,8 +74,13 @@ class JdbcPrecompiledParentGenerationTest {
                         import io.helidon.data.jdbc.Jdbc;
 
                         public interface PrecompiledRepositoryContract<T> {
+                            int Duration = 1;
+                            int java = 2;
+
                             @Jdbc.Statement("SELECT COUNT(*) FROM TEST_VALUE")
                             @Jdbc.Execution(Jdbc.ExecutionType.QUERY)
+                            @Jdbc.FetchSize(0)
+                            @Jdbc.QueryTimeout(seconds = 6)
                             int count();
 
                             @Jdbc.Statement("INSERT INTO TEST_VALUE (VALUE) VALUES (?)")
@@ -144,6 +161,9 @@ class JdbcPrecompiledParentGenerationTest {
         String source = Files.readString(generatedSource);
         assertThat(source, containsString("KeyMapper keyMapper"));
         assertThat(source, containsString(".map(int.class).one()"));
+        assertThat(source, stringContainsInOrder(".fetchSize(0);",
+                                                 ".queryTimeout(QUERY_TIMEOUTS.QUERY_TIMEOUT_6);",
+                                                 ".map(int.class).one()"));
         assertThat(source, containsString(".generatedKeys().addColumn(\"ID\").map(keyMapper).one()"));
         assertThat(source, containsString("JdbcClient.RowMapper<Projection<String>>"));
         assertThat(source, containsString("new Projection<String>(row.get(\"value\", String.class))"));
@@ -211,6 +231,165 @@ class JdbcPrecompiledParentGenerationTest {
         String childDiagnostics = String.join("\n", child.diagnostics());
         assertThat(childDiagnostics, child.success(), is(true));
         assertThat(Files.exists(child.sourceOutput().resolve("example/Books__Jdbc.java")), is(true));
+    }
+
+    @Test
+    void validatesStatementSettingsAndCompilesAConfiguredOverrideWithANameCollision() throws IOException {
+        TestCompiler.Result configured = compile("Configured.java", """
+                package example;
+                import io.helidon.data.Data;
+                import io.helidon.data.jdbc.Jdbc;
+                interface SettingsParent {
+                    int Duration = 1;
+                    int java = 2;
+                    int Configured__JdbcTimeouts = 3;
+                }
+                @Data.Repository @Data.Provider("jdbc")
+                interface Configured extends SettingsParent {
+                    @Jdbc.Statement("${settings.find}")
+                    @Jdbc.FetchSize(4)
+                    @Jdbc.QueryTimeout(seconds = 6)
+                    <Duration> String find(String QUERY_TIMEOUTS);
+                }
+                """);
+        assertThat(String.join("\n", configured.diagnostics()), configured.success(), is(true));
+        String generated = Files.readString(configured.sourceOutput().resolve("example/Configured__Jdbc.java"));
+        assertThat(generated,
+                   stringContainsInOrder(".fetchSize(4);", ".queryTimeout(QUERY_TIMEOUTS.QUERY_TIMEOUT_6);", ".bind("));
+
+        for (String annotation : List.of("@Jdbc.FetchSize(-1)", "@Jdbc.QueryTimeout(seconds = -1)", "@Jdbc.FetchSize(0)")) {
+            TestCompiler.Result invalid = compile("InvalidSettings.java", """
+                    package example;
+                    import io.helidon.data.Data;
+                    import io.helidon.data.jdbc.Jdbc;
+                    @Data.Repository @Data.Provider("jdbc")
+                    interface InvalidSettings {
+                        @Jdbc.Statement("UPDATE TEST_VALUE SET VALUE = 1")
+                        @Jdbc.Execution(Jdbc.ExecutionType.UPDATE)
+                        %s
+                        int update();
+                    }
+                    """.formatted(annotation));
+            String diagnostics = String.join("\n", invalid.diagnostics());
+            assertThat(annotation + System.lineSeparator() + diagnostics, invalid.success(), is(false));
+            assertThat(annotation, diagnostics, containsString(annotation.endsWith("(0)")
+                                                                       ? "@Jdbc.FetchSize requires an ordinary query."
+                                                                       : "must be nonnegative."));
+        }
+    }
+
+    @Test
+    void usesAnnotatedTimeoutWhenThePackageAlreadyContainsTheHolderName() throws IOException, ReflectiveOperationException {
+        TestCompiler.Result result = timeoutRepositoryCompiler(1)
+                .addSource("TimeoutParent.java", """
+                        package example;
+
+                        interface TimeoutParent {
+                        }
+
+                        class TimeoutRepository__JdbcTimeouts {
+                        }
+                        """)
+                .build()
+                .compile();
+
+        assertAnnotatedTimeout(result, 1);
+    }
+
+    @Test
+    void usesAnnotatedTimeoutWhenAPrecompiledParentDeclaresTheHolderName() throws IOException, ReflectiveOperationException {
+        TestCompiler.Result parent = TestCompiler.builder()
+                .currentRelease()
+                .printDiagnostics(false)
+                .addSource("TimeoutParent.java", """
+                        package example;
+
+                        import java.time.Duration;
+
+                        public interface TimeoutParent extends TimeoutAncestor {
+                        }
+
+                        interface TimeoutAncestor {
+                            class TimeoutRepository__JdbcTimeouts {
+                                final Duration QUERY_TIMEOUT_1 = Duration.ofSeconds(99);
+                            }
+                        }
+
+                        class TimeoutRepository__JdbcTimeouts2 {
+                        }
+                        """)
+                .build()
+                .compile();
+        assertThat(String.join("\n", parent.diagnostics()), parent.success(), is(true));
+
+        TestCompiler.Result result = timeoutRepositoryCompiler(1)
+                .addClasspathEntry(parent.classOutput())
+                .build()
+                .compile();
+        assertAnnotatedTimeout(result, 1, parent.classOutput());
+        assertThat("Generated output redefines the precompiled package type",
+                   Files.exists(result.classOutput().resolve("example/TimeoutRepository__JdbcTimeouts2.class")),
+                   is(false));
+    }
+
+    @Test
+    void reusesTimeoutHolderAcrossIncrementalCompilations(@TempDir Path workDir)
+            throws IOException, ReflectiveOperationException {
+        assertStableTimeoutHolder(workDir, "", List.of(), List.of(TIMEOUT_HOLDER_NAME + ".class"));
+    }
+
+    @Test
+    void reusesFallbackHolderWhileReservingApplicationTypes(@TempDir Path workDir)
+            throws IOException, ReflectiveOperationException {
+        TestCompiler.Result dependency = TestCompiler.builder()
+                .currentRelease()
+                .printDiagnostics(false)
+                .addClasspath(List.of(Generated.class))
+                .addSource("TimeoutRepository__JdbcTimeouts.java", """
+                        package example;
+
+                        import io.helidon.common.Generated;
+
+                        @Generated(value = "io.helidon.data.jdbc.codegen.JdbcRepositoryGenerator",
+                                   trigger = "example.TimeoutRepository", comments = "JDBC query timeout holder.")
+                        class TimeoutRepository__JdbcTimeouts {
+                        }
+                        """)
+                .build()
+                .compile();
+        assertThat(String.join("\n", dependency.diagnostics()), dependency.success(), is(true));
+
+        assertStableTimeoutHolder(workDir, """
+                @Generated(value = "io.helidon.data.jdbc.codegen.JdbcRepositoryGenerator",
+                           trigger = "example.TimeoutRepository", comments = "JDBC query timeout holder.")
+                class TimeoutRepository__JdbcTimeouts2 {
+                }
+                """,
+                                  List.of(dependency.classOutput()),
+                                  List.of(TIMEOUT_HOLDER_NAME + "2.class", TIMEOUT_HOLDER_NAME + "3.class"));
+    }
+
+    @Test
+    void rejectsConflictingInheritedSettingsIncludingAbsentVersusZero() {
+        TestCompiler.Result conflict = compile("Child.java", """
+                package example;
+                import io.helidon.data.Data;
+                import io.helidon.data.jdbc.Jdbc;
+                interface Left {
+                    @Jdbc.Statement("SELECT VALUE FROM TEST_VALUE") @Jdbc.QueryTimeout(seconds = 0)
+                    String find();
+                }
+                interface Right {
+                    @Jdbc.Statement("SELECT VALUE FROM TEST_VALUE")
+                    String find();
+                }
+                @Data.Repository @Data.Provider("jdbc")
+                interface Child extends Left, Right {
+                }
+                """);
+        String diagnostics = String.join("\n", conflict.diagnostics());
+        assertThat(diagnostics, conflict.success(), is(false));
+        assertThat(diagnostics, containsString("conflicting JDBC"));
     }
 
     @Test
@@ -422,7 +601,8 @@ class JdbcPrecompiledParentGenerationTest {
         assertThat(String.join("\n", parent.diagnostics()), parent.success(), is(true));
         return TestCompiler.builder().currentRelease().printDiagnostics(false)
                 .addProcessor(AptProcessor::new)
-                .addClasspath(List.of(Config.class, OptionalValue.class, RuntimeType.class, Data.class, JdbcClient.class, Service.class, Tx.class,
+                .addClasspath(List.of(Config.class, OptionalValue.class, RuntimeType.class, Data.class, JdbcClient.class,
+                        Service.class, Tx.class,
                         Generated.class, TypeName.class, DataGeneratorProvider.class, RepositoryCodegenProvider.class,
                         JdbcRepositoryGeneratorProvider.class))
                 .addClasspathEntry(parent.classOutput())
@@ -437,6 +617,10 @@ class JdbcPrecompiledParentGenerationTest {
     }
 
     private static TestCompiler.Result compile(String fileName, String source) {
+        return compiler().addSource(fileName, source).build().compile();
+    }
+
+    private static TestCompiler.Builder compiler() {
         return TestCompiler.builder()
                 .currentRelease()
                 .printDiagnostics(false)
@@ -450,9 +634,100 @@ class JdbcPrecompiledParentGenerationTest {
                                       TypeName.class,
                                       DataGeneratorProvider.class,
                                       RepositoryCodegenProvider.class,
-                                      JdbcRepositoryGeneratorProvider.class))
-                .addSource(fileName, source)
-                .build()
-                .compile();
+                                      JdbcRepositoryGeneratorProvider.class));
+    }
+
+    private static TestCompiler.Builder timeoutRepositoryCompiler(int seconds) {
+        return compiler().addSource("TimeoutProbe.java", """
+                package example;
+
+                import java.util.function.Supplier;
+
+                import io.helidon.data.Data;
+                import io.helidon.data.jdbc.Jdbc;
+                import io.helidon.data.jdbc.JdbcClient;
+
+                public record TimeoutProbe(JdbcClient client) implements Supplier<String> {
+                    @Override
+                    public String get() {
+                        return new TimeoutRepository__Jdbc(client).find();
+                    }
+                }
+
+                @Data.Repository
+                @Data.Provider("jdbc")
+                interface TimeoutRepository extends TimeoutParent {
+                    @Jdbc.Statement("SELECT VALUE FROM TEST_VALUE")
+                    @Jdbc.QueryTimeout(seconds = %d)
+                    String find();
+                }
+                """.formatted(seconds));
+    }
+
+    private static void assertStableTimeoutHolder(Path workDir,
+                                                  String applicationType,
+                                                  List<Path> dependencies,
+                                                  List<String> expectedClasses)
+            throws IOException, ReflectiveOperationException {
+        Path previousClassOutput = null;
+        for (int seconds = 1; seconds <= 3; seconds++) {
+            TestCompiler.Builder compiler = timeoutRepositoryCompiler(seconds)
+                    .workDir(workDir)
+                    .addSource("TimeoutParent.java", """
+                            package example;
+
+                            import io.helidon.common.Generated;
+
+                            interface TimeoutParent {
+                            }
+
+                            %s
+                            """.formatted(applicationType));
+            dependencies.forEach(compiler::addClasspathEntry);
+            if (previousClassOutput != null) {
+                compiler.addClasspathEntry(previousClassOutput);
+            }
+
+            TestCompiler.Result result = compiler.build().compile();
+            assertAnnotatedTimeout(result, seconds, dependencies.toArray(Path[]::new));
+            try (var classes = Files.list(result.classOutput().resolve("example"))) {
+                assertThat("Holder classes for the compilation with timeout " + seconds,
+                           classes.map(path -> path.getFileName().toString())
+                                   .filter(name -> name.startsWith(TIMEOUT_HOLDER_NAME))
+                                   .sorted()
+                                   .toList(),
+                           is(expectedClasses));
+            }
+            previousClassOutput = result.classOutput();
+        }
+    }
+
+    private static void assertAnnotatedTimeout(TestCompiler.Result result, int seconds, Path... additionalClassOutputs)
+            throws IOException, ReflectiveOperationException {
+        String caseDescription = "Compilation with timeout " + seconds;
+        assertThat(caseDescription + "\n" + String.join("\n", result.diagnostics()), result.success(), is(true));
+        URL[] classOutputs = new URL[additionalClassOutputs.length + 1];
+        classOutputs[0] = result.classOutput().toUri().toURL();
+        for (int index = 0; index < additionalClassOutputs.length; index++) {
+            classOutputs[index + 1] = additionalClassOutputs[index].toUri().toURL();
+        }
+
+        JdbcClient client = mock(JdbcClient.class);
+        JdbcClient.Statement statement = mock(JdbcClient.Statement.class);
+        JdbcClient.Rows<?> rows = mock(JdbcClient.Rows.class);
+        when(client.create("SELECT VALUE FROM TEST_VALUE")).thenReturn(statement);
+        doReturn(rows).when(statement).map(String.class);
+        doReturn("expected").when(rows).one();
+
+        try (URLClassLoader loader = new URLClassLoader(classOutputs, JdbcClient.class.getClassLoader())) {
+            Supplier<?> query = loader.loadClass("example.TimeoutProbe")
+                    .asSubclass(Supplier.class)
+                    .getConstructor(JdbcClient.class)
+                    .newInstance(client);
+            assertThat(caseDescription, query.get(), is("expected"));
+            ArgumentCaptor<Duration> timeout = ArgumentCaptor.forClass(Duration.class);
+            verify(statement).queryTimeout(timeout.capture());
+            assertThat(caseDescription, timeout.getValue(), is(Duration.ofSeconds(seconds)));
+        }
     }
 }

@@ -15,6 +15,7 @@
  */
 package io.helidon.tests.integration.data.jdbc.imperative;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 
@@ -52,11 +53,12 @@ public final class ImperativeContactOperations implements ContactOperations {
      */
     @Override
     public List<ContactView> findAll() {
-        return client.create(TestSql.FIND_ALL)
-                .map(row -> new ContactView(row.get("ID", Long.class),
-                                            row.get("NAME", String.class),
-                                            row.optional("EMAIL", String.class)))
-                .list();
+        return findAll(client.create(TestSql.FIND_ALL));
+    }
+
+    @Override
+    public List<ContactView> findAllWithSmallFetchSize() {
+        return findAll(client.create(TestSql.FIND_ALL).fetchSize(2));
     }
 
     /**
@@ -253,6 +255,15 @@ public final class ImperativeContactOperations implements ContactOperations {
                 .execute();
     }
 
+    @Override
+    public long renameWithQueryTimeout(long id, String name) {
+        return client.create(TestSql.RENAME)
+                .queryTimeout(Duration.ofSeconds(1))
+                .bind(1, name)
+                .bind(2, id)
+                .execute();
+    }
+
     /**
      * Renames every contact.
      *
@@ -277,6 +288,13 @@ public final class ImperativeContactOperations implements ContactOperations {
         return client.create(TestSql.DELETE)
                 .bind(1, id)
                 .execute();
+    }
+
+    private static List<ContactView> findAll(JdbcClient.Statement statement) {
+        return statement.map(row -> new ContactView(row.get("ID", Long.class),
+                                                    row.get("NAME", String.class),
+                                                    row.optional("EMAIL", String.class)))
+                .list();
     }
 
     private static JdbcClient.GeneratedKeys generatedKeys(JdbcClient.Statement statement) {

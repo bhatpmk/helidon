@@ -124,7 +124,12 @@ class JdbcPublicBoundaryNullValidationTest {
         JdbcConnectionLease.Provider unavailable = _ -> {
             throw new DataException("The test connection is unavailable.");
         };
-        return new JdbcStatement(new JdbcRunner(dataSource, unavailable), SQL, 0);
+        return new JdbcStatement(new JdbcRunner(dataSource,
+                                                unavailable,
+                                                JdbcOperation.ABSENT_SETTING,
+                                                JdbcOperation.ABSENT_SETTING),
+                                 SQL,
+                                 0);
     }
 
     /**

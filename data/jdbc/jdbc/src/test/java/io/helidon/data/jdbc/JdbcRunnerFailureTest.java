@@ -23,6 +23,7 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -45,9 +46,10 @@ import static org.hamcrest.CoreMatchers.sameInstance;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -73,6 +75,129 @@ class JdbcRunnerFailureTest {
         when(connection.prepareStatement("INSERT INTO TEST_VALUE DEFAULT VALUES",
                                          Statement.RETURN_GENERATED_KEYS)).thenReturn(statement);
         client = JdbcTestClients.create(dataSource);
+    }
+
+    @Test
+    void resolvesStatementSettingsAndKeepsCardinalityChecks() throws Exception {
+        prepareSuccessfulQuery();
+        PreparedStatement withoutOverride = mock(PreparedStatement.class);
+        prepareSuccessfulQuery(withoutOverride);
+        String sql = "SELECT VALUE FROM TEST_VALUE";
+        when(connection.prepareStatement(sql)).thenReturn(statement, withoutOverride);
+        JdbcClient configured = JdbcClient.builder().dataSource(dataSource)
+                .statementFetchSize(9)
+                .statementQueryTimeout(Duration.ofSeconds(12))
+                .build();
+
+        assertThat("Query with an explicit zero fetch size",
+                   configured.create(sql).fetchSize(0).map(String.class).one(),
+                   is("value"));
+        assertThat("Next query using the client settings", configured.create(sql).map(String.class).one(), is("value"));
+
+        InOrder setup = inOrder(statement, withoutOverride);
+        setup.verify(statement).setPoolable(false);
+        setup.verify(statement).setFetchSize(0);
+        setup.verify(statement).setQueryTimeout(12);
+        setup.verify(statement).setMaxRows(2);
+        setup.verify(statement).execute();
+        setup.verify(statement).close();
+        setup.verify(withoutOverride).setPoolable(false);
+        setup.verify(withoutOverride).setFetchSize(9);
+        setup.verify(withoutOverride).setQueryTimeout(12);
+        setup.verify(withoutOverride).setMaxRows(2);
+        setup.verify(withoutOverride).execute();
+        setup.verify(withoutOverride).close();
+        verify(statement).setFetchSize(anyInt());
+        verify(withoutOverride).setFetchSize(anyInt());
+        verify(statement).setPoolable(anyBoolean());
+        verify(withoutOverride).setPoolable(anyBoolean());
+    }
+
+    @Test
+    void skipsInapplicableClientFetchSizeAndKeepsTimeoutForGeneratedKeys() throws Exception {
+        prepareSuccessfulGeneratedKeys();
+        JdbcClient configured = JdbcClient.builder().dataSource(dataSource)
+                .statementFetchSize(9)
+                .statementQueryTimeout(Duration.ofSeconds(12))
+                .build();
+
+        configured.create("INSERT INTO TEST_VALUE DEFAULT VALUES")
+                .queryTimeout(Duration.ZERO)
+                .generatedKeys().map(row -> row.get(1, Long.class)).one();
+
+        InOrder setup = inOrder(statement);
+        setup.verify(statement).setPoolable(false);
+        setup.verify(statement).setQueryTimeout(0);
+        setup.verify(statement).execute();
+        setup.verify(statement).close();
+        verify(statement, never()).setFetchSize(anyInt());
+    }
+
+    @Test
+    void leavesDriverSettingsAloneWhenBothAreAbsent() throws Exception {
+        prepareSuccessfulUpdate();
+        client.create("UPDATE TEST_VALUE SET VALUE = 1").execute();
+        verify(statement, never()).setPoolable(anyBoolean());
+        verify(statement, never()).setFetchSize(anyInt());
+        verify(statement, never()).setQueryTimeout(anyInt());
+    }
+
+    @Test
+    void rejectsExplicitFetchSizeOnUpdatesAndValidatesCompatibleDefaultsBeforeAcquisition() throws Exception {
+        assertThrows(IllegalStateException.class,
+                     () -> client.create("UPDATE TEST_VALUE SET VALUE = 1").fetchSize(0).execute());
+        assertThrows(IllegalStateException.class,
+                     () -> client.create("INSERT INTO TEST_VALUE DEFAULT VALUES")
+                             .fetchSize(0).generatedKeys().map(row -> row.get(1, Long.class)).one());
+        JdbcClient.Statement alternate = mock(JdbcClient.Statement.class, CALLS_REAL_METHODS);
+        JdbcClient.Statement builtIn = client.create("SELECT VALUE FROM TEST_VALUE");
+        for (JdbcClient.Statement staged : List.of(alternate, builtIn)) {
+            String implementation = staged == alternate ? "Statement interface default" : "Built-in JDBC statement";
+            assertThrows(NullPointerException.class, () -> staged.queryTimeout(null), implementation);
+            assertThrows(IllegalArgumentException.class, () -> staged.queryTimeout(Duration.ofNanos(1)), implementation);
+            assertThrows(IllegalArgumentException.class, () -> staged.fetchSize(-1), implementation);
+        }
+        assertThrows(UnsupportedOperationException.class, () -> alternate.fetchSize(0));
+        assertThrows(UnsupportedOperationException.class, () -> alternate.queryTimeout(Duration.ZERO));
+        verify(dataSource, never()).getConnection();
+    }
+
+    @Test
+    void closesUncachedStatementAfterPartialSettingsFailure() throws Exception {
+        SQLException timeoutFailure = new SQLException("private timeout detail", "HY000", 321);
+        doThrow(timeoutFailure).when(statement).setQueryTimeout(4);
+        when(connection.prepareStatement("SELECT ?")).thenReturn(statement);
+
+        DataException failure = assertThrows(DataException.class, () -> client.create("SELECT ?")
+                .fetchSize(5).queryTimeout(Duration.ofSeconds(4)).bind(1, 1).map(Integer.class).list());
+
+        assertSafeSqlCause(failure.getCause(), timeoutFailure);
+        InOrder setup = inOrder(statement, connection);
+        setup.verify(statement).setPoolable(false);
+        setup.verify(statement).setFetchSize(5);
+        setup.verify(statement).setQueryTimeout(4);
+        setup.verify(statement).close();
+        setup.verify(connection).close();
+        verify(statement, never()).setPoolable(true);
+        verify(statement, never()).setInt(anyInt(), anyInt());
+        verify(statement, never()).execute();
+    }
+
+    @Test
+    void closesStatementWhenCacheOptOutFails() throws Exception {
+        SQLException cacheFailure = new SQLException("private cache detail", "HY000", 322);
+        doThrow(cacheFailure).when(statement).setPoolable(false);
+
+        DataException failure = assertThrows(DataException.class, () -> client.create("UPDATE TEST_VALUE SET VALUE = 1")
+                .queryTimeout(Duration.ofSeconds(4)).execute());
+
+        assertSafeSqlCause(failure.getCause(), cacheFailure);
+        InOrder cleanup = inOrder(statement, connection);
+        cleanup.verify(statement).setPoolable(false);
+        cleanup.verify(statement).close();
+        cleanup.verify(connection).close();
+        verify(statement, never()).setQueryTimeout(anyInt());
+        verify(statement, never()).execute();
     }
 
     /**
@@ -1218,17 +1343,21 @@ class JdbcRunnerFailureTest {
     }
 
     private ResultSet prepareSuccessfulQuery() throws Exception {
+        when(connection.prepareStatement("SELECT VALUE FROM TEST_VALUE")).thenReturn(statement);
+        return prepareSuccessfulQuery(statement);
+    }
+
+    private ResultSet prepareSuccessfulQuery(PreparedStatement query) throws Exception {
         ResultSet resultSet = mock(ResultSet.class);
         ResultSetMetaData metadata = mock(ResultSetMetaData.class);
-        when(connection.prepareStatement("SELECT VALUE FROM TEST_VALUE")).thenReturn(statement);
-        when(statement.execute()).thenReturn(true);
-        when(statement.getResultSet()).thenReturn(resultSet);
+        when(query.execute()).thenReturn(true);
+        when(query.getResultSet()).thenReturn(resultSet);
         when(resultSet.getMetaData()).thenReturn(metadata);
         when(metadata.getColumnCount()).thenReturn(1);
         when(resultSet.next()).thenReturn(true, false);
         when(resultSet.getString(1)).thenReturn("value");
-        when(statement.getLargeUpdateCount()).thenReturn(-1L);
-        when(statement.getMoreResults()).thenReturn(false);
+        when(query.getLargeUpdateCount()).thenReturn(-1L);
+        when(query.getMoreResults()).thenReturn(false);
         return resultSet;
     }
 

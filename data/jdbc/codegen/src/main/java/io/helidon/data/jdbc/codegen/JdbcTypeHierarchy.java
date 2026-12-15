@@ -206,10 +206,12 @@ final class JdbcTypeHierarchy {
     }
 
     private static List<TypeName> exactMethodAnnotations() {
-        List<TypeName> annotations = new ArrayList<>(3 + JdbcCodegenTypes.TX_ANNOTATIONS.size());
+        List<TypeName> annotations = new ArrayList<>(5 + JdbcCodegenTypes.TX_ANNOTATIONS.size());
         annotations.add(JdbcCodegenTypes.JDBC_STATEMENT);
         annotations.add(JdbcCodegenTypes.JDBC_GENERATED_KEYS);
         annotations.add(JdbcCodegenTypes.JDBC_ROW_MAPPER);
+        annotations.add(JdbcCodegenTypes.JDBC_FETCH_SIZE);
+        annotations.add(JdbcCodegenTypes.JDBC_QUERY_TIMEOUT);
         annotations.addAll(JdbcCodegenTypes.TX_ANNOTATIONS);
         return List.copyOf(annotations);
     }

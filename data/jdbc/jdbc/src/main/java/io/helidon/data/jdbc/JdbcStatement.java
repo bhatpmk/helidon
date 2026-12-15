@@ -16,6 +16,7 @@
 package io.helidon.data.jdbc;
 
 import java.sql.JDBCType;
+import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -36,6 +37,8 @@ final class JdbcStatement implements JdbcClient.Statement {
 
     // A terminal operation freezes the statement and places it in its terminal state.
     private boolean terminalState;
+    private int fetchSize = JdbcOperation.ABSENT_SETTING;
+    private int queryTimeoutSeconds = JdbcOperation.ABSENT_SETTING;
 
     /**
      * Creates an empty statement description.
@@ -56,6 +59,38 @@ final class JdbcStatement implements JdbcClient.Statement {
         this.configured = configured;
         this.sql = configured.sql();
         this.binds = new JdbcOperation.Bind[configured.parameterCount()];
+    }
+
+    static void validateFetchSize(int rows) {
+        if (rows < 0) {
+            throw new IllegalArgumentException("The JDBC fetch size must be nonnegative.");
+        }
+    }
+
+    static int timeoutSeconds(Duration timeout) {
+        long seconds = timeout.getSeconds();
+        if (seconds < 0 || seconds > Integer.MAX_VALUE || timeout.getNano() != 0) {
+            throw new IllegalArgumentException("The JDBC query timeout must be between zero and "
+                                                       + Integer.MAX_VALUE + " whole seconds.");
+        }
+        return (int) seconds;
+    }
+
+    @Override
+    public JdbcClient.Statement fetchSize(int rows) {
+        validateFetchSize(rows);
+        ensureMutable();
+        fetchSize = rows;
+        return this;
+    }
+
+    @Override
+    public JdbcClient.Statement queryTimeout(Duration timeout) {
+        Objects.requireNonNull(timeout, "The query timeout must not be null.");
+        int seconds = timeoutSeconds(timeout);
+        ensureMutable();
+        queryTimeoutSeconds = seconds;
+        return this;
     }
 
     /**
@@ -276,12 +311,23 @@ final class JdbcStatement implements JdbcClient.Statement {
      */
     private JdbcOperation operation(JdbcPreparationPlan plan) {
         ensureMutable();
+        boolean query = plan.resultKind() == JdbcPreparationPlan.ResultKind.QUERY;
+        if (!query && fetchSize != JdbcOperation.ABSENT_SETTING) {
+            throw new IllegalStateException("An explicit JDBC fetch size requires an ordinary query.");
+        }
         for (int index = 0; index < binds.length; index++) {
             if (binds[index] == null) {
                 throw new IllegalStateException("A bind value is missing at JDBC position " + (index + 1) + ".");
             }
         }
         terminalState = true;
-        return new JdbcOperation(sql, binds.clone(), plan);
+        int resolvedFetchSize = fetchSize;
+        if (query && resolvedFetchSize == JdbcOperation.ABSENT_SETTING) {
+            resolvedFetchSize = runner.defaultFetchSize();
+        }
+        int resolvedTimeout = queryTimeoutSeconds == JdbcOperation.ABSENT_SETTING
+                ? runner.defaultQueryTimeoutSeconds()
+                : queryTimeoutSeconds;
+        return new JdbcOperation(sql, binds.clone(), plan, resolvedFetchSize, resolvedTimeout);
     }
 }

@@ -15,6 +15,9 @@
  */
 package io.helidon.data.jdbc;
 
+import java.time.Duration;
+import java.util.Optional;
+
 import io.helidon.builder.api.Option;
 import io.helidon.builder.api.Prototype;
 import io.helidon.common.Api;
@@ -28,11 +31,17 @@ import io.helidon.service.registry.Service;
  * data source, or direct connection settings. An existing data source can be
  * supplied only through a programmatic builder. Registry managed clients are
  * configured under {@code data.clients.jdbc}.
+ * <p>
+ * A configured statement fetch size or query timeout is used unless the application supplies an override
+ * for that setting. For operations that use either setting, Helidon asks the driver to skip statement caching.
+ * A later execution of the same SQL may require a fresh prepare. Disable the statement cache for clients that
+ * use these settings if their driver or pool ignores the hint and carries settings over.
  */
 @Api.Incubating
 @Api.Since("27.0.0")
 @Prototype.Blueprint(createEmptyPublic = false, decorator = JdbcClientConfigSupport.Decorator.class)
 @Prototype.Configured(JdbcClientConfigFactory.CONFIG_KEY)
+@Prototype.IncludeDefaultMethods({"statementFetchSize", "statementQueryTimeout"})
 interface JdbcClientConfigBlueprint extends SqlConfig, Prototype.Factory<JdbcClient> {
 
     /**
@@ -66,4 +75,36 @@ interface JdbcClientConfigBlueprint extends SqlConfig, Prototype.Factory<JdbcCli
     @Option.Configured("properties.jdbc.parameter-count-cache.max-sql-length")
     @Option.DefaultInt(4096)
     int parameterCountCacheMaxSqlLength();
+
+    /**
+     * When an ordinary query uses this fetch size, including zero, Helidon calls {@code setPoolable(false)} before
+     * applying it, so later executions may require a fresh prepare and clients must disable statement caching if the
+     * driver or pool ignores the hint and carries settings over.
+     * An absent value leaves the driver setting in place. Zero tells the driver to ignore the fetch size hint.
+     *
+     * @return optional query fetch size
+     */
+    @Option.Configured("properties.jdbc.statement.fetch-size")
+    default Optional<Integer> statementFetchSize() {
+        return Optional.empty();
+    }
+
+    /**
+     * When a JDBC statement uses this query timeout, including zero, Helidon calls {@code setPoolable(false)} before
+     * applying it, so later executions may require a fresh prepare and clients must disable statement caching if the
+     * driver or pool ignores the hint and carries settings over.
+     * An absent value leaves the driver setting in place.
+     * Use an ISO 8601 duration in configuration, such as {@code PT30S}. The duration must be nonnegative and
+     * contain whole seconds up to {@link Integer#MAX_VALUE}. Zero requests no query timeout. Drivers can support
+     * a smaller effective range. MySQL Connector/J 26.7.0 can overflow for values above 2,147,483 seconds.
+     * <p>
+     * The {@code statementQueryTimeout(Duration)} builder method throws {@link NullPointerException} if the
+     * supplied timeout is {@code null}.
+     *
+     * @return optional statement execution timeout
+     */
+    @Option.Configured("properties.jdbc.statement.query-timeout")
+    default Optional<Duration> statementQueryTimeout() {
+        return Optional.empty();
+    }
 }
