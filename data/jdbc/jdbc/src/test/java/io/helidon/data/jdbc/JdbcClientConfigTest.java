@@ -94,7 +94,7 @@ class JdbcClientConfigTest {
         JdbcClient client = JdbcClient.builder().dataSource(dataSource)
                 .statementQueryTimeout(Duration.ofSeconds(Integer.MAX_VALUE)).build();
         assertThat(client.prototype().statementQueryTimeout(), is(Optional.of(Duration.ofSeconds(Integer.MAX_VALUE))));
-        verifyZeroInteractions(dataSource);
+        verifyNoInteractions(dataSource);
     }
 
     /**
