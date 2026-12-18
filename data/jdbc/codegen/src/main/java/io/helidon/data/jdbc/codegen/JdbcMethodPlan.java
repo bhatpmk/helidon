@@ -15,10 +15,12 @@
  */
 package io.helidon.data.jdbc.codegen;
 
+import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.BaseStream;
 
 import io.helidon.codegen.CodegenException;
@@ -140,7 +142,7 @@ final class JdbcMethodPlan {
         }
 
         int fetchSize = statementSetting(method, JdbcCodegenTypes.JDBC_FETCH_SIZE, "value", "@Jdbc.FetchSize");
-        int queryTimeoutSeconds = statementSetting(method, JdbcCodegenTypes.JDBC_QUERY_TIMEOUT, "seconds", "@Jdbc.QueryTimeout");
+        int queryTimeoutSeconds = queryTimeoutSeconds(method);
         if (fetchSize >= 0 && operation != Operation.QUERY) {
             throw failure(method, "@Jdbc.FetchSize requires an ordinary query.");
         }
@@ -185,6 +187,33 @@ final class JdbcMethodPlan {
      */
     static CodegenException failure(TypedElementInfo method, String message) {
         return new CodegenException(message, method.originatingElementValue());
+    }
+
+    /**
+     * Normalizes a timeout annotation for generation and inherited contract comparison.
+     *
+     * @param method The repository method supplies the annotation.
+     * @return The timeout is in whole seconds, or a negative value when the annotation is absent.
+     */
+    static int queryTimeoutSeconds(TypedElementInfo method) {
+        return method.findAnnotation(JdbcCodegenTypes.JDBC_QUERY_TIMEOUT).map(annotation -> {
+            long value = annotation.longValue()
+                    .orElseThrow(() -> failure(method, "@Jdbc.QueryTimeout requires a long value."));
+            if (value < 0) {
+                throw failure(method, "The value of @Jdbc.QueryTimeout must be nonnegative.");
+            }
+            TimeUnit unit = annotation.enumValue("unit", TimeUnit.class).orElse(TimeUnit.SECONDS);
+            try {
+                // Duration preserves fractional seconds and detects overflow instead of truncating or saturating.
+                Duration timeout = Duration.of(value, unit.toChronoUnit());
+                if (timeout.getNano() != 0) {
+                    throw failure(method, "The value of @Jdbc.QueryTimeout must convert exactly to whole seconds.");
+                }
+                return Math.toIntExact(timeout.getSeconds());
+            } catch (ArithmeticException _) {
+                throw failure(method, "The value of @Jdbc.QueryTimeout must convert to at most 2147483647 seconds.");
+            }
+        }).orElse(-1);
     }
 
     TypedElementInfo method() {

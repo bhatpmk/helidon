@@ -159,11 +159,16 @@ The following annotations describe a JDBC repository and its methods:
 | `@Jdbc.Execution` | Selects `AUTO`, `QUERY`, or `UPDATE` execution. |
 | `@Jdbc.GeneratedKeys` | Requests generated keys from an update. |
 | `@Jdbc.RowMapper` | Selects a row mapper service supplied by the application. |
+| `@Jdbc.FetchSize` | Overrides the client fetch size for an ordinary query. |
+| `@Jdbc.QueryTimeout` | Overrides the client statement execution timeout. The required value uses seconds unless `unit` selects another `TimeUnit`. |
 | `@Data.Param` | Associates a repository parameter with a named SQL marker. It belongs to the Helidon Data API, but currently applies only to repository methods using `@Jdbc.Statement`. `Data.Query` and Jakarta Persistence repository generation ignore it. |
 
 Each method executes one SQL statement. The shared
 [SQL guidelines](data-jdbc.md#sql-guidelines) explain safe binding and portable
 marker parsing.
+
+[Fetch Size and Query Timeout](statement-settings.md#declarative-usage) shows how
+to apply method settings, select a timeout unit, and override client settings.
 
 ### Statement Parameters
 

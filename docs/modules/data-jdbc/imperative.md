@@ -145,6 +145,11 @@ application can then add positional bindings and, for a query, choose how rows
 are mapped. Database access begins only when a terminal method executes the
 statement.
 
+Use `fetchSize(int)` and `queryTimeout(Duration)` on the statement to override
+client settings for one operation.
+[Fetch Size and Query Timeout](statement-settings.md#imperative-usage) provides
+query and update examples, client configuration, and driver requirements.
+
 This query maps zero or one row to a name:
 
 ```java
