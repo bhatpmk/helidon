@@ -15,6 +15,7 @@
  */
 package io.helidon.data.jdbc;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -197,6 +198,11 @@ public interface JdbcClient extends RuntimeType.Api<JdbcClientConfig> {
      * <p>
      * Bind positions use JDBC indexes, which start at one. The stage accepts
      * exactly one terminal operation and is not safe for concurrent use.
+     * <p>
+     * When a fetch size or query timeout applies, Helidon asks the driver to leave the prepared statement out of
+     * its statement cache. A later operation using the same SQL may require a fresh prepare. If the driver or
+     * pool ignores this hint and retains settings on reused statements, disable its statement cache for the
+     * clients that use these settings.
      */
     @Api.Incubating
     interface Statement {
@@ -229,6 +235,40 @@ public interface JdbcClient extends RuntimeType.Api<JdbcClientConfig> {
             Objects.requireNonNull(name, "The bind name must not be null.");
             Objects.requireNonNull(value, "The bind value must not be null.");
             throw new UnsupportedOperationException("This JDBC statement does not support named bindings.");
+        }
+
+        /**
+         * Overrides the client fetch size for an ordinary query without acquiring JDBC resources.
+         * Zero tells the JDBC driver to ignore the fetch size hint.
+         * A terminal operation other than an ordinary query rejects an explicit fetch size before acquiring a connection.
+         *
+         * @param rows nonnegative fetch size in rows
+         * @return this statement
+         * @throws IllegalArgumentException if the fetch size is negative
+         * @throws IllegalStateException if a terminal operation has started
+         * @throws UnsupportedOperationException if the provider does not support fetch size overrides
+         */
+        default Statement fetchSize(int rows) {
+            JdbcStatement.validateFetchSize(rows);
+            throw new UnsupportedOperationException("This JDBC statement does not support fetch size overrides.");
+        }
+
+        /**
+         * Overrides the client query timeout for JDBC statement execution without acquiring JDBC resources.
+         * The timeout must be nonnegative and use whole seconds up to {@link Integer#MAX_VALUE}.
+         * Zero requests no query timeout. The driver can support a smaller effective range.
+         *
+         * @param timeout statement execution timeout
+         * @return this statement
+         * @throws NullPointerException if the timeout is {@code null}
+         * @throws IllegalArgumentException if the timeout is outside the supported range or has fractional seconds
+         * @throws IllegalStateException if a terminal operation has started
+         * @throws UnsupportedOperationException if the provider does not support query timeout overrides
+         */
+        default Statement queryTimeout(Duration timeout) {
+            Objects.requireNonNull(timeout, "The query timeout must not be null.");
+            JdbcStatement.timeoutSeconds(timeout);
+            throw new UnsupportedOperationException("This JDBC statement does not support query timeout overrides.");
         }
 
         /**

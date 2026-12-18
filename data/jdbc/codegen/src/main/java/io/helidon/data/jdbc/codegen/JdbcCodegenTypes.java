@@ -35,6 +35,8 @@ final class JdbcCodegenTypes {
     static final TypeName JDBC_STATEMENT = TypeName.create("io.helidon.data.jdbc.Jdbc.Statement");
     static final TypeName JDBC_EXECUTION = TypeName.create("io.helidon.data.jdbc.Jdbc.Execution");
     static final TypeName JDBC_GENERATED_KEYS = TypeName.create("io.helidon.data.jdbc.Jdbc.GeneratedKeys");
+    static final TypeName JDBC_FETCH_SIZE = TypeName.create("io.helidon.data.jdbc.Jdbc.FetchSize");
+    static final TypeName JDBC_QUERY_TIMEOUT = TypeName.create("io.helidon.data.jdbc.Jdbc.QueryTimeout");
     static final TypeName JDBC_ROW_MAPPER = TypeName.create("io.helidon.data.jdbc.Jdbc.RowMapper");
     static final TypeName DATA_PARAM = TypeName.create("io.helidon.data.Data.Param");
     static final TypeName DATA_GENERIC_REPOSITORY = TypeName.create("io.helidon.data.Data.GenericRepository");

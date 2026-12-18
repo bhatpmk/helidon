@@ -15,28 +15,62 @@
  */
 package io.helidon.tests.integration.data.jdbc.contract;
 
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Properties;
+import java.util.function.Consumer;
 
+import javax.sql.DataSource;
+
+import io.helidon.config.Config;
+import io.helidon.config.ConfigSources;
 import io.helidon.data.DataException;
 import io.helidon.data.NoResultException;
 import io.helidon.data.NonUniqueResultException;
+import io.helidon.data.jdbc.JdbcClient;
+import io.helidon.data.jdbc.JdbcClientConfig;
+import io.helidon.service.registry.ServiceRegistryConfig;
 import io.helidon.service.registry.ServiceRegistryManager;
 import io.helidon.tests.integration.data.jdbc.application.ContactOperations;
 import io.helidon.tests.integration.data.jdbc.application.ContactView;
 import io.helidon.tests.integration.data.jdbc.application.TestSql;
 import io.helidon.tests.integration.data.jdbc.support.DatabaseFixture;
 import io.helidon.tests.integration.data.jdbc.support.SensitiveFailureAssertions;
+import io.helidon.tests.integration.data.jdbc.support.TestConfigFactory;
 import io.helidon.transaction.Tx;
 import io.helidon.transaction.TxException;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.mockito.InOrder;
 
+import static org.hamcrest.CoreMatchers.containsString;
+import static org.hamcrest.CoreMatchers.instanceOf;
 import static org.hamcrest.CoreMatchers.is;
+import static org.hamcrest.CoreMatchers.not;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.greaterThan;
+import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 /**
  * Application behavior which every JDBC programming style must satisfy.
@@ -194,10 +228,197 @@ public abstract class AbstractJdbcApplicationContract {
         assertThat(database.committedByName("contract-rolled-back"), is(Optional.empty()));
     }
 
+    @Test
+    protected final void fetchesAllRowsWithASmallFetchSize() throws SQLException {
+        for (int index = 0; index < 8; index++) {
+            contacts.insertWithoutEmail("fetch-window-" + index);
+        }
+        List<ContactView> expected = contacts.findAll();
+        assertThat(expected.size(), is(10));
+
+        Config connectionConfig = manager.registry().get(Config.class).get("data.clients.jdbc.0.connection");
+        String url = connectionConfig.get("url").asString().get();
+        boolean mysql = url.startsWith("jdbc:mysql:");
+        Properties connectionProperties = new Properties();
+        connectionProperties.setProperty("user", connectionConfig.get("username").asString().get());
+        connectionProperties.setProperty("password", connectionConfig.get("password").asString().get());
+        if (mysql) {
+            assertThat("Shared MySQL fixture URL", url, not(containsString("useCursorFetch=")));
+            connectionProperties.setProperty("useCursorFetch", "true");
+        }
+        List<Integer> appliedFetchSizes = new ArrayList<>();
+        List<Integer> appliedTimeouts = new ArrayList<>();
+        DataSource observedSource = mock(DataSource.class);
+        when(observedSource.getConnection()).thenAnswer(_ -> {
+            Connection realConnection = DriverManager.getConnection(url, connectionProperties);
+            Connection observedConnection = mock(Connection.class, delegatesTo(realConnection));
+            doAnswer(_ -> {
+                PreparedStatement realStatement = realConnection.prepareStatement(TestSql.FIND_ALL);
+                PreparedStatement observedStatement = mock(PreparedStatement.class, delegatesTo(realStatement));
+                doAnswer(_ -> {
+                    appliedFetchSizes.add(realStatement.getFetchSize());
+                    appliedTimeouts.add(realStatement.getQueryTimeout());
+                    return realStatement.execute();
+                }).when(observedStatement).execute();
+                return observedStatement;
+            }).when(observedConnection).prepareStatement(TestSql.FIND_ALL);
+            return observedConnection;
+        });
+
+        Config statementConfig = Config.just(ConfigSources.create(Map.of(
+                "properties.jdbc.statement.fetch-size", "9",
+                "properties.jdbc.statement.query-timeout", "PT12S")));
+        JdbcClientConfig observedConfig = JdbcClientConfig.builder()
+                .config(statementConfig)
+                .dataSource(observedSource)
+                .buildPrototype();
+        withClient(observedConfig, observedContacts -> {
+            JdbcClient client = manager.registry().get(JdbcClient.class);
+            Tx.transaction(Tx.Type.REQUIRED, () -> {
+                String fetchCounterSql = "SHOW SESSION STATUS LIKE 'Com_stmt_fetch'";
+                JdbcClient.RowMapper<Long> counter = row -> row.get(2, Long.class);
+                long before = mysql ? client.create(fetchCounterSql).fetchSize(0).map(counter).one() : 0;
+                assertThat("Rows from the method with a fetch size override",
+                           observedContacts.findAllWithSmallFetchSize(), is(expected));
+                if (mysql) {
+                    long after = client.create(fetchCounterSql).fetchSize(0).map(counter).one();
+                    assertThat("MySQL cursor fetches for ten rows with a fetch size of two",
+                               after - before,
+                               greaterThanOrEqualTo(5L));
+                }
+                assertThat("Rows from the next method using the client settings",
+                           observedContacts.findAll(), is(expected));
+                return null;
+            });
+            assertThat("Driver fetch sizes for the overriding method followed by the plain method",
+                       appliedFetchSizes, is(List.of(2, 9)));
+            assertThat("Driver timeouts for the overriding method followed by the plain method",
+                       appliedTimeouts, is(List.of(12, 12)));
+        });
+    }
+
+    @Test
+    protected final void rollsBackAfterAJoinedStatementSetupFailure() throws SQLException {
+        Config source = manager.registry().get(Config.class).get("data.clients.jdbc.0.connection");
+        String url = source.get("url").asString().get();
+        String username = source.get("username").asString().get();
+        String password = source.get("password").asString().get();
+        String inserted = "joined-setup-rollback";
+        String driverDetail = "private timeout setter detail";
+        SQLException injected = new SQLException(driverDetail, "HY000", 7321);
+
+        try (Connection physical = DriverManager.getConnection(url, username, password);
+             PreparedStatement query = physical.prepareStatement(TestSql.FIND_BY_NAME)) {
+            PreparedStatement failingQuery = mock(PreparedStatement.class, delegatesTo(query));
+            doAnswer(_ -> {
+                assertThat("Driver fetch size when the timeout setter fails", query.getFetchSize(), is(2));
+                throw injected;
+            }).when(failingQuery).setQueryTimeout(4);
+
+            Connection observed = mock(Connection.class, delegatesTo(physical));
+            doReturn(failingQuery).when(observed).prepareStatement(TestSql.FIND_BY_NAME);
+            DataSource observedSource = mock(DataSource.class);
+            when(observedSource.getConnection()).thenReturn(observed);
+            JdbcClientConfig observedConfig = JdbcClientConfig.builder()
+                    .dataSource(observedSource)
+                    .statementFetchSize(2)
+                    .statementQueryTimeout(Duration.ofSeconds(4))
+                    .buildPrototype();
+
+            withClient(observedConfig, observedContacts -> {
+                TxException outer = assertThrows(TxException.class, () -> Tx.transaction(Tx.Type.REQUIRED, () -> {
+                    assertThat("Generated key before the joined failure",
+                               observedContacts.insertWithoutEmail(inserted), greaterThan(0L));
+                    TxException joined = assertThrows(TxException.class,
+                                                      () -> Tx.transaction(Tx.Type.REQUIRED,
+                                                                           () -> observedContacts.findByName(inserted)),
+                                                      "Joined query with a failing timeout setter");
+                    assertThat(joined.getCause(), instanceOf(DataException.class));
+                    assertThat(joined.getCause().getCause(), instanceOf(SQLException.class));
+                    SQLException safe = (SQLException) joined.getCause().getCause();
+                    assertThat("SQL state from the injected timeout failure",
+                               safe.getSQLState(), is(injected.getSQLState()));
+                    assertThat("Vendor code from the injected timeout failure",
+                               safe.getErrorCode(), is(injected.getErrorCode()));
+                    SensitiveFailureAssertions.assertNoSecrets(joined, driverDetail, inserted, TestSql.FIND_BY_NAME);
+
+                    verify(observed, never()).close();
+                    return null;
+                }), "Outer transaction marked for rollback by the caught joined failure");
+                assertThat("Outer completion after the joined failure was caught",
+                           outer.getMessage(), containsString("marked for rollback"));
+            });
+
+            verify(observedSource).getConnection();
+            InOrder cleanup = inOrder(failingQuery, observed);
+            cleanup.verify(failingQuery).setPoolable(false);
+            cleanup.verify(failingQuery).setFetchSize(2);
+            cleanup.verify(failingQuery).setQueryTimeout(4);
+            cleanup.verify(failingQuery).close();
+            cleanup.verify(observed).rollback();
+            cleanup.verify(observed).close();
+            verifyNoMoreInteractions(failingQuery);
+            verify(observed, never()).commit();
+        }
+        assertThat("Committed row after the outer rollback", database.committedByName(inserted), is(Optional.empty()));
+    }
+
+    @Test
+    @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    protected final void timesOutOnALockedRowAndRecovers() throws SQLException {
+        Config source = manager.registry().get(Config.class).get("data.clients.jdbc.0.connection");
+        String url = source.get("url").asString().get();
+        String username = source.get("username").asString().get();
+        String password = source.get("password").asString().get();
+        try (Connection blocker = DriverManager.getConnection(url, username, password);
+             Connection probe = DriverManager.getConnection(url, username, password);
+             Statement lock = blocker.createStatement();
+             PreparedStatement direct = probe.prepareStatement(TestSql.RENAME)) {
+            blocker.setAutoCommit(false);
+            try {
+                assertThat(lock.executeUpdate("UPDATE CONTACT SET NAME = 'locked' WHERE ID = 1"), is(1));
+                direct.setQueryTimeout(1);
+                direct.setString(1, "probe-timeout");
+                direct.setLong(2, 1);
+                SQLException expected = assertThrows(SQLException.class, direct::executeUpdate);
+
+                TxException failure = assertThrows(TxException.class, () -> Tx.transaction(Tx.Type.REQUIRED, () -> {
+                    contacts.insertWithoutEmail("timeout-rollback");
+                    return contacts.renameWithQueryTimeout(1, "application-timeout");
+                }));
+                assertThat(failure.getCause(), instanceOf(DataException.class));
+                assertThat(failure.getCause().getCause(), instanceOf(SQLException.class));
+                SQLException actual = (SQLException) failure.getCause().getCause();
+                assertThat(actual.getSQLState(), is(expected.getSQLState()));
+                assertThat(actual.getErrorCode(), is(expected.getErrorCode()));
+            } finally {
+                blocker.rollback();
+            }
+        }
+        assertThat(contacts.findByName("alpha").orElseThrow().id(), is(1L));
+        assertThat(database.committedByName("timeout-rollback"), is(Optional.empty()));
+        assertThat(contacts.renameWithQueryTimeout(1, "timeout-recovered"), is(1L));
+        assertThat(contacts.findByName("timeout-recovered").orElseThrow().id(), is(1L));
+    }
+
     @AfterEach
     protected final void shutDownApplication() {
         if (manager != null) {
             manager.shutdown();
+        }
+    }
+
+    private void withClient(JdbcClientConfig config, Consumer<ContactOperations> test) {
+        Config applicationConfig = manager.registry().get(Config.class);
+        manager.shutdown();
+        TestConfigFactory.reset();
+        try {
+            manager = ServiceRegistryManager.start(ServiceRegistryConfig.builder()
+                    .putContractInstance(JdbcClientConfig.class, config)
+                    .build());
+            test.accept(manager.registry().get(operationsType()));
+        } finally {
+            TestConfigFactory.config(applicationConfig);
         }
     }
 }

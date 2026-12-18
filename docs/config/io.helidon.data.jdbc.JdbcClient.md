@@ -78,6 +78,28 @@ Configuration for a JDBC client
 </td>
 <td>The maximum SQL string length admitted to the parameter count cache must be a positive number of UTF-16 code units and its product with the cache capacity must not exceed 16,777,216 code units, but SQL longer than this value remains executable and is scanned without being retained</td>
 </tr>
+<tr>
+<td>
+<code>properties.<wbr>jdbc.<wbr>statement.<wbr>fetch-<wbr>size</code>
+</td>
+<td>
+<code>Integer</code>
+</td>
+<td>
+</td>
+<td>When an ordinary query uses this fetch size, including zero, Helidon calls <code>set<wbr>Poolable(<wbr>false)</code> before applying it, so later executions may require a fresh prepare and clients must disable statement caching if the driver or pool ignores the hint and carries settings over</td>
+</tr>
+<tr>
+<td>
+<code>properties.<wbr>jdbc.<wbr>statement.<wbr>query-<wbr>timeout</code>
+</td>
+<td>
+<code>Duration</code>
+</td>
+<td>
+</td>
+<td>When a JDBC statement uses this query timeout, including zero, Helidon calls <code>set<wbr>Poolable(<wbr>false)</code> before applying it, so later executions may require a fresh prepare and clients must disable statement caching if the driver or pool ignores the hint and carries settings over</td>
+</tr>
 </tbody>
 </table>
 

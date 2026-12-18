@@ -46,6 +46,11 @@ public final class DeclarativeContactOperations implements ContactOperations {
     }
 
     @Override
+    public List<ContactView> findAllWithSmallFetchSize() {
+        return repository.findAllWithSmallFetchSize();
+    }
+
+    @Override
     public ContactView oneByName(String name) {
         return repository.oneByName(name);
     }
@@ -108,6 +113,11 @@ public final class DeclarativeContactOperations implements ContactOperations {
     @Override
     public long rename(long id, String name) {
         return repository.rename(name, id);
+    }
+
+    @Override
+    public long renameWithQueryTimeout(long id, String name) {
+        return repository.renameWithQueryTimeout(name, id);
     }
 
     @Override

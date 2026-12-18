@@ -52,18 +52,35 @@ final class JdbcRunner {
     private final JdbcConnectionLease.Provider leaseProvider;
     private final JdbcQueryHandler queryHandler;
     private final JdbcUpdateHandler updateHandler;
+    private final int defaultFetchSize;
+    private final int defaultQueryTimeoutSeconds;
 
     /**
      * Creates a runner with a fixed datasource and lease policy.
      *
      * @param dataSource operation datasource
      * @param leaseProvider connection lease provider
+     * @param defaultFetchSize default fetch size for ordinary queries
+     * @param defaultQueryTimeoutSeconds default statement timeout in seconds
      */
-    JdbcRunner(DataSource dataSource, JdbcConnectionLease.Provider leaseProvider) {
+    JdbcRunner(DataSource dataSource,
+               JdbcConnectionLease.Provider leaseProvider,
+               int defaultFetchSize,
+               int defaultQueryTimeoutSeconds) {
         this.dataSource = dataSource;
         this.leaseProvider = leaseProvider;
         this.queryHandler = new JdbcQueryHandler();
         this.updateHandler = new JdbcUpdateHandler(queryHandler);
+        this.defaultFetchSize = defaultFetchSize;
+        this.defaultQueryTimeoutSeconds = defaultQueryTimeoutSeconds;
+    }
+
+    int defaultFetchSize() {
+        return defaultFetchSize;
+    }
+
+    int defaultQueryTimeoutSeconds() {
+        return defaultQueryTimeoutSeconds;
     }
 
     /**
@@ -423,6 +440,21 @@ final class JdbcRunner {
             }
             Connection connection = lease.connection();
             statement = prepare(connection, operation);
+            int fetchSize = operation.fetchSize();
+            int timeout = operation.queryTimeoutSeconds();
+            if (fetchSize != JdbcOperation.ABSENT_SETTING || timeout != JdbcOperation.ABSENT_SETTING) {
+                PreparedStatement ownedStatement = statement;
+                JdbcExceptionTranslator.invokeVoid("excluding a JDBC statement from caching",
+                                                   () -> ownedStatement.setPoolable(false));
+                if (fetchSize != JdbcOperation.ABSENT_SETTING) {
+                    JdbcExceptionTranslator.invokeVoid("setting the JDBC fetch size",
+                                                       () -> ownedStatement.setFetchSize(fetchSize));
+                }
+                if (timeout != JdbcOperation.ABSENT_SETTING) {
+                    JdbcExceptionTranslator.invokeVoid("setting the JDBC query timeout",
+                                                       () -> ownedStatement.setQueryTimeout(timeout));
+                }
+            }
             applyOptions(statement, options);
             bind(statement, operation.binds());
             scope = new ExecutionScope(operation, statement);
@@ -437,6 +469,24 @@ final class JdbcRunner {
             rethrow(operation, failure);
         }
         return result;
+    }
+
+    /**
+     * Operation-specific work performed inside the resource boundary.
+     *
+     * @param <T> terminal result type
+     */
+    @FunctionalInterface
+    private interface HandlerAction<T> {
+
+        /**
+         * Executes against a prepared and bound statement.
+         *
+         * @param scope runner-owned execution scope
+         * @return terminal result
+         * @throws SQLException when JDBC work fails
+         */
+        T execute(ExecutionScope scope) throws SQLException;
     }
 
     /**
@@ -617,24 +667,6 @@ final class JdbcRunner {
                 throw new IllegalArgumentException("The maximum row count must not be negative.");
             }
         }
-    }
-
-    /**
-     * Operation-specific work performed inside the resource boundary.
-     *
-     * @param <T> terminal result type
-     */
-    @FunctionalInterface
-    private interface HandlerAction<T> {
-
-        /**
-         * Executes against a prepared and bound statement.
-         *
-         * @param scope runner-owned execution scope
-         * @return terminal result
-         * @throws SQLException when JDBC work fails
-         */
-        T execute(ExecutionScope scope) throws SQLException;
     }
 
 }

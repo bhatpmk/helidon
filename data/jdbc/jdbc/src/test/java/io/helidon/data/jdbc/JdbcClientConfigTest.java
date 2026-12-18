@@ -20,9 +20,9 @@ import java.sql.Driver;
 import java.sql.DriverManager;
 import java.sql.DriverPropertyInfo;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -57,6 +57,45 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class JdbcClientConfigTest {
+
+    @Test
+    void statementSettingsDistinguishAbsenceFromExplicitZero() {
+        JdbcClientConfig.Builder builder = JdbcClientConfig.builder().dataSourceName("unused");
+        JdbcClientConfig absent = builder.buildPrototype();
+        assertThat(absent.statementFetchSize(), is(Optional.empty()));
+        assertThat(absent.statementQueryTimeout(), is(Optional.empty()));
+
+        JdbcClientConfig configured = JdbcClientConfig.create(Config.just(ConfigSources.create(Map.of(
+                "data-source", "unused",
+                "properties.jdbc.statement.fetch-size", "0",
+                "properties.jdbc.statement.query-timeout", "PT13S"))));
+        JdbcClientConfig programmatic = builder.statementFetchSize(0)
+                .statementQueryTimeout(Duration.ofSeconds(13))
+                .buildPrototype();
+        assertThat(configured.statementFetchSize(), is(Optional.of(0)));
+        assertThat(configured.statementQueryTimeout(), is(Optional.of(Duration.ofSeconds(13))));
+        assertThat(programmatic.statementFetchSize(), is(configured.statementFetchSize()));
+        assertThat(programmatic.statementQueryTimeout(), is(configured.statementQueryTimeout()));
+    }
+
+    @Test
+    void validatesStatementSettingsBeforeClientAcquiresConnections() {
+        DataSource dataSource = mock(DataSource.class);
+        assertThrows(DataException.class, () -> JdbcClient.builder().dataSource(dataSource).statementFetchSize(-1).build());
+        for (Duration timeout : List.of(Duration.ofSeconds(-1),
+                                        Duration.ofMillis(1),
+                                        Duration.ofSeconds(1L + Integer.MAX_VALUE))) {
+            assertThrows(DataException.class,
+                         () -> JdbcClient.builder().dataSource(dataSource).statementQueryTimeout(timeout).build(),
+                         "Invalid timeout " + timeout);
+        }
+        assertThrows(NullPointerException.class,
+                     () -> JdbcClient.builder().dataSource(dataSource).statementQueryTimeout((Duration) null));
+        JdbcClient client = JdbcClient.builder().dataSource(dataSource)
+                .statementQueryTimeout(Duration.ofSeconds(Integer.MAX_VALUE)).build();
+        assertThat(client.prototype().statementQueryTimeout(), is(Optional.of(Duration.ofSeconds(Integer.MAX_VALUE))));
+        verifyNoInteractions(dataSource);
+    }
 
     /**
      * Verifies the public builder creates a standalone client from inherited

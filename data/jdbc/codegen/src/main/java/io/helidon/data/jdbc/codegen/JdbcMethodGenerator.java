@@ -18,10 +18,13 @@ package io.helidon.data.jdbc.codegen;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import io.helidon.codegen.CodegenContext;
 import io.helidon.codegen.CodegenUtil;
@@ -45,6 +48,10 @@ import io.helidon.data.codegen.common.RepositoryInfo;
  */
 final class JdbcMethodGenerator {
 
+    private static final String QUERY_TIMEOUT_FIELD_PREFIX = "QUERY_TIMEOUT_";
+    private static final String QUERY_TIMEOUTS_FIELD = "QUERY_TIMEOUTS";
+    private static final String QUERY_TIMEOUT_HOLDER_ROLE = "JDBC query timeout holder.";
+
     /**
      * Prevents construction of the generator utility.
      */
@@ -57,11 +64,13 @@ final class JdbcMethodGenerator {
      * @param codegenContext current code generation context
      * @param roundContext current generation round
      * @param repositoryInfo repository metadata
+     * @param className generated implementation name
      * @param classModel generated implementation
      */
     static void generate(CodegenContext codegenContext,
                          RoundContext roundContext,
                          RepositoryInfo repositoryInfo,
+                         TypeName className,
                          ClassModel.Builder classModel) {
         // Validate and name every method first so constructor dependencies and fields are complete before emission.
         List<TypedElementInfo> methods = JdbcTypeHierarchy.abstractMethods(repositoryInfo.interfaceInfo(), roundContext);
@@ -93,7 +102,10 @@ final class JdbcMethodGenerator {
         final String bindParameterMethodName;
         if (nullableBindCount > 1) {
             Set<String> repositoryMethodNames = new HashSet<>();
-            collectMethodNames(repositoryInfo.interfaceInfo(), new HashSet<>(), repositoryMethodNames);
+            collectMemberNames(repositoryInfo.interfaceInfo(),
+                               new HashSet<>(),
+                               element -> element.kind() == ElementKind.METHOD,
+                               repositoryMethodNames);
             String candidate = JdbcCodegenConstants.BIND_PARAMETER_METHOD_NAME;
             int suffix = 2;
             // The helper is private but it still participates in Java member lookup, so inherited repository names
@@ -109,7 +121,12 @@ final class JdbcMethodGenerator {
         List<MapperDependency> mapperDependencies = mapperDependencies(plans, classModel);
         JdbcRepositoryClassGenerator.generateConstructor(classModel, repositoryInfo, mapperDependencies, plans);
         Map<ResolvedType, JdbcMethodPlan> recordMappers = new LinkedHashMap<>();
+        Set<Integer> timeouts = new LinkedHashSet<>();
         for (JdbcMethodPlan plan : plans) {
+            int seconds = plan.queryTimeoutSeconds();
+            if (seconds >= 0) {
+                timeouts.add(seconds);
+            }
             if (plan.reference() == null) {
                 classModel.addField(field -> field.name(plan.sqlFieldName())
                         .type(TypeNames.STRING)
@@ -137,6 +154,67 @@ final class JdbcMethodGenerator {
         }
         if (bindParameterMethodName != null) {
             classModel.addMethod(method -> generateBindParameter(method, bindParameterMethodName));
+        }
+        if (!timeouts.isEmpty()) {
+            // Construct durations in a class that does not inherit application names such as Duration.
+            TypeInfo repository = repositoryInfo.interfaceInfo();
+            Set<String> memberTypeNames = new HashSet<>();
+            collectMemberNames(repository, new HashSet<>(), element -> switch (element.kind()) {
+                case CLASS, INTERFACE, ENUM, RECORD, ANNOTATION_TYPE -> true;
+                default -> false;
+            }, memberTypeNames);
+
+            // An inherited member type can hide a type in the repository package.
+            String baseName = className.className() + "Timeouts";
+            TypeName.Builder holderType = TypeName.builder(className);
+            TypeName candidate = holderType.className(baseName).build();
+            for (int suffix = 2; ; suffix++) {
+                if (!memberTypeNames.contains(candidate.className())) {
+                    var existing = roundContext.typeInfo(candidate);
+                    if (existing.isEmpty()) {
+                        break;
+                    }
+                    TypeInfo resolved = existing.get();
+                    boolean generatedHolder = resolved.findAnnotation(TypeNames.GENERATED)
+                            .filter(marker -> marker.value().orElse("").equals(JdbcRepositoryGenerator.GENERATOR.resolvedName())
+                                    && marker.stringValue("trigger").orElse("").equals(repository.typeName().resolvedName())
+                                    && marker.stringValue("comments").orElse("").equals(QUERY_TIMEOUT_HOLDER_ROLE))
+                            .isPresent();
+                    if (generatedHolder && roundContext.isPriorClassOutput(resolved)) {
+                        break;
+                    }
+                }
+                candidate = holderType.className(baseName + suffix).build();
+            }
+            TypeName holderName = candidate;
+            ClassModel.Builder holder = ClassModel.builder()
+                    .type(holderName)
+                    .copyright(CodegenUtil.copyright(JdbcRepositoryGenerator.GENERATOR, repository.typeName(), holderName))
+                    .addAnnotation(CodegenUtil.generatedAnnotation(JdbcRepositoryGenerator.GENERATOR,
+                                                                   repository.typeName(),
+                                                                   holderName,
+                                                                   JdbcCodegenConstants.GENERATED_VERSION,
+                                                                   QUERY_TIMEOUT_HOLDER_ROLE))
+                    .accessModifier(AccessModifier.PACKAGE_PRIVATE)
+                    .isFinal(true);
+            for (int seconds : timeouts) {
+                holder.addField(field -> field.name(QUERY_TIMEOUT_FIELD_PREFIX + seconds)
+                        .type(TypeNames.DURATION)
+                        .accessModifier(AccessModifier.PACKAGE_PRIVATE)
+                        .isFinal(true)
+                        .addContent(TypeNames.DURATION)
+                        .addContent(".ofSeconds(")
+                        .addContent(Integer.toString(seconds))
+                        .addContent(")"));
+            }
+            roundContext.addGeneratedType(holderName, holder, repository.typeName(), repository.originatingElementValue());
+            classModel.addField(field -> field.name(QUERY_TIMEOUTS_FIELD)
+                    .type(holderName)
+                    .isStatic(true)
+                    .isFinal(true)
+                    .addContent("new ")
+                    .addContent(holderName)
+                    .addContent("()"));
         }
     }
 
@@ -231,6 +309,10 @@ final class JdbcMethodGenerator {
         generatedFieldNames.add(plan.sqlFieldName());
         generatedFieldNames.add(JdbcCodegenConstants.OPTIONAL_VALUE_PARAMETER_NAME);
         generatedFieldNames.add(JdbcCodegenConstants.ROW_PARAMETER_NAME);
+        int queryTimeoutSeconds = plan.queryTimeoutSeconds();
+        if (queryTimeoutSeconds >= 0) {
+            generatedFieldNames.add(QUERY_TIMEOUTS_FIELD);
+        }
         if (plan.mappingKind() != JdbcMethodPlan.MappingKind.SCALAR) {
             generatedFieldNames.add(plan.mapperFieldName());
         }
@@ -270,6 +352,20 @@ final class JdbcMethodGenerator {
                     .addContent(plan.sqlFieldName())
                     .addContent(", ")
                     .addContent(String.valueOf(plan.parameterPlan().parameterCount()))
+                    .addContentLine(");");
+        }
+        if (plan.fetchSize() >= 0) {
+            method.addContent(statementName)
+                    .addContent(".fetchSize(")
+                    .addContent(Integer.toString(plan.fetchSize()))
+                    .addContentLine(");");
+        }
+        if (queryTimeoutSeconds >= 0) {
+            method.addContent(statementName)
+                    .addContent(".queryTimeout(")
+                    .addContent(QUERY_TIMEOUTS_FIELD)
+                    .addContent(".")
+                    .addContent(QUERY_TIMEOUT_FIELD_PREFIX + queryTimeoutSeconds)
                     .addContentLine(");");
         }
         for (JdbcSqlParameterPlan.Bind bind : plan.parameterPlan().binds()) {
@@ -473,26 +569,26 @@ final class JdbcMethodGenerator {
     }
 
     /**
-     * Collects every declared repository method name so a generated private
-     * helper cannot conflict with an inherited instance method.
+     * Collects matching member names from the repository and its inherited interfaces.
      *
      * @param typeInfo current repository interface
      * @param visited visited interface declarations
-     * @param methodNames collected method names
+     * @param memberFilter selects the members whose names to collect
+     * @param memberNames collected names
      */
-    private static void collectMethodNames(TypeInfo typeInfo,
+    private static void collectMemberNames(TypeInfo typeInfo,
                                            Set<String> visited,
-                                           Set<String> methodNames) {
+                                           Predicate<TypedElementInfo> memberFilter,
+                                           Set<String> memberNames) {
         if (!visited.add(typeInfo.typeName().genericTypeName().resolvedName())) {
             return;
         }
-        typeInfo.elementInfo()
-                .stream()
-                .filter(element -> element.kind() == ElementKind.METHOD)
+        Stream.concat(typeInfo.elementInfo().stream(), typeInfo.otherElementInfo().stream())
+                .filter(memberFilter)
                 .map(TypedElementInfo::elementName)
-                .forEach(methodNames::add);
+                .forEach(memberNames::add);
         for (TypeInfo interfaceInfo : typeInfo.interfaceTypeInfo()) {
-            collectMethodNames(interfaceInfo, visited, methodNames);
+            collectMemberNames(interfaceInfo, visited, memberFilter, memberNames);
         }
     }
 

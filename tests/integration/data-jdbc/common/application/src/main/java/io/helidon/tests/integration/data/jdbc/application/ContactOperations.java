@@ -31,6 +31,13 @@ public interface ContactOperations {
     List<ContactView> findAll();
 
     /**
+     * Returns all contacts using a small fetch size.
+     *
+     * @return contacts in identifier order
+     */
+    List<ContactView> findAllWithSmallFetchSize();
+
+    /**
      * Returns exactly one contact by name.
      *
      * @param name contact name
@@ -131,6 +138,15 @@ public interface ContactOperations {
      * @return update count
      */
     long rename(long id, String name);
+
+    /**
+     * Renames one contact with a one second query timeout.
+     *
+     * @param id contact identifier
+     * @param name replacement name
+     * @return update count
+     */
+    long renameWithQueryTimeout(long id, String name);
 
     /**
      * Renames every contact.

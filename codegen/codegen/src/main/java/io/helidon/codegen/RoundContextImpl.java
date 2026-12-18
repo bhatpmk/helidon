@@ -21,6 +21,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -142,6 +143,12 @@ class RoundContextImpl implements RoundContext {
                         this,
                         resolvedTypeName(typeName, it),
                         it));
+    }
+
+    @Override
+    public boolean isPriorClassOutput(TypeInfo type) {
+        Objects.requireNonNull(type);
+        return generatedClass(type.typeName()).isEmpty() && ctx.filer().isClassOutput(type);
     }
 
     @Override

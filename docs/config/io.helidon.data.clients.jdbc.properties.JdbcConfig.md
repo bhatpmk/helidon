@@ -24,6 +24,15 @@ Configuration for data.clients.jdbc.properties.jdbc
 </td>
 <td>Configuration for parameter-count-cache</td>
 </tr>
+<tr>
+<td>
+<a id="statement"></a>
+<a href="io.helidon.data.clients.jdbc.properties.jdbc.StatementConfig.md">
+<code>statement</code>
+</a>
+</td>
+<td>Configuration for statement</td>
+</tr>
 </tbody>
 </table>
 

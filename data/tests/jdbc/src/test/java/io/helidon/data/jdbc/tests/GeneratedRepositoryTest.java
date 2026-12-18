@@ -17,10 +17,21 @@ package io.helidon.data.jdbc.tests;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.List;
+
+import javax.sql.DataSource;
 
 import io.helidon.data.jdbc.JdbcClient;
+import io.helidon.data.jdbc.JdbcClientConfig;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 import static org.hamcrest.CoreMatchers.containsString;
 import static org.hamcrest.CoreMatchers.is;
@@ -28,9 +39,13 @@ import static org.hamcrest.CoreMatchers.not;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class GeneratedRepositoryTest {
@@ -49,6 +64,64 @@ class GeneratedRepositoryTest {
         OverflowRepository repository = new OverflowRepository__Jdbc(client);
 
         assertThrows(ArithmeticException.class, () -> repository.rename("overflow", 1));
+    }
+
+    @Test
+    void unannotatedRepositoriesUseRuntimeClientSettings() throws SQLException {
+        for (boolean configured : List.of(false, true)) {
+            String scenario = configured ? "Explicit client settings" : "Omitted client settings";
+            DataSource source = mock(DataSource.class);
+            Connection connection = mock(Connection.class);
+            PreparedStatement query = mock(PreparedStatement.class, scenario + " query");
+            PreparedStatement update = mock(PreparedStatement.class, scenario + " update");
+            ResultSet resultSet = mock(ResultSet.class);
+            ResultSetMetaData metadata = mock(ResultSetMetaData.class);
+            when(source.getConnection()).thenReturn(connection);
+            when(connection.getAutoCommit()).thenReturn(true);
+            when(connection.prepareStatement("SELECT ?")).thenReturn(query);
+            when(connection.prepareStatement("UPDATE CONTACT SET NAME = ? WHERE ID = ?")).thenReturn(update);
+            when(query.execute()).thenReturn(true);
+            when(query.getResultSet()).thenReturn(resultSet);
+            when(query.getLargeUpdateCount()).thenReturn(-1L);
+            when(resultSet.next()).thenReturn(true, false);
+            when(resultSet.getMetaData()).thenReturn(metadata);
+            when(metadata.getColumnCount()).thenReturn(1);
+            when(resultSet.getString(1)).thenReturn("selected");
+            when(update.getLargeUpdateCount()).thenReturn(1L, -1L);
+
+            JdbcClientConfig.Builder builder = JdbcClient.builder().dataSource(source);
+            if (configured) {
+                builder.statementFetchSize(9).statementQueryTimeout(Duration.ofSeconds(12));
+            }
+            JdbcClient client = builder.build();
+            GeneratedNameCollisionRepository finder = new GeneratedNameCollisionRepository__Jdbc(client);
+            OverflowRepository writer = new OverflowRepository__Jdbc(client);
+            assertThat(scenario + " query result", finder.findValue("lookup"), is("selected"));
+            assertThat(scenario + " update count", writer.rename("replacement", 7), is(1));
+
+            InOrder execution = inOrder(query, update);
+            if (configured) {
+                execution.verify(query).setPoolable(false);
+                execution.verify(query).setFetchSize(9);
+                execution.verify(query).setQueryTimeout(12);
+            }
+            execution.verify(query).setString(1, "lookup");
+            execution.verify(query).execute();
+            if (configured) {
+                execution.verify(update).setPoolable(false);
+                execution.verify(update).setQueryTimeout(12);
+            } else {
+                verify(query, never()).setPoolable(anyBoolean());
+                verify(query, never()).setFetchSize(anyInt());
+                verify(query, never()).setQueryTimeout(anyInt());
+                verify(update, never()).setPoolable(anyBoolean());
+                verify(update, never()).setQueryTimeout(anyInt());
+            }
+            execution.verify(update).setString(1, "replacement");
+            execution.verify(update).setLong(2, 7);
+            execution.verify(update).execute();
+            verify(update, never()).setFetchSize(anyInt());
+        }
     }
 
     /**

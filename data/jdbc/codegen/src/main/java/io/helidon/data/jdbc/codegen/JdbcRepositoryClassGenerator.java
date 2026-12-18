@@ -81,6 +81,7 @@ final class JdbcRepositoryClassGenerator {
         JdbcMethodGenerator.generate(codegenContext,
                                      roundContext,
                                      repositoryInfo,
+                                     className,
                                      classModel);
     }
 

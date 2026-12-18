@@ -19,6 +19,7 @@ import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import java.util.concurrent.TimeUnit;
 
 import io.helidon.common.Api;
 
@@ -181,6 +182,53 @@ public final class Jdbc {
          *         by the JDBC driver
          */
         String[] value() default {};
+    }
+
+    /**
+     * Overrides the JDBC client's fetch size for an ordinary query.
+     */
+    @Target(ElementType.METHOD)
+    @Retention(RetentionPolicy.CLASS)
+    public @interface FetchSize {
+
+        /**
+         * Returns the number of rows to request per fetch. Zero tells the driver to ignore the fetch size hint.
+         *
+         * @return nonnegative fetch size
+         */
+        int value();
+    }
+
+    /**
+     * Overrides the JDBC client's statement execution timeout for a repository method.
+     * <p>
+     * The value uses seconds unless {@link #unit()} specifies another unit. For example,
+     * {@code @Jdbc.QueryTimeout(15)} requests 15 seconds, and
+     * {@code @Jdbc.QueryTimeout(value = 2, unit = TimeUnit.MINUTES)} requests 120 seconds.
+     * Code generation converts the value exactly to whole seconds in the range zero through
+     * {@link Integer#MAX_VALUE}. Negative values, fractional seconds, and conversion overflow
+     * fail generation. Driver limits can be smaller than this range.
+     * <p>
+     * Zero requests no JDBC timeout. When this annotation is absent, the explicit client
+     * timeout applies if configured. Otherwise, Helidon leaves the driver timeout unchanged.
+     */
+    @Target(ElementType.METHOD)
+    @Retention(RetentionPolicy.CLASS)
+    public @interface QueryTimeout {
+
+        /**
+         * Returns the timeout in the specified {@link #unit()}. Zero requests no query timeout.
+         *
+         * @return The timeout value is nonnegative and uses the selected unit.
+         */
+        long value();
+
+        /**
+         * Returns the unit of the timeout value. A day is exactly 24 hours.
+         *
+         * @return The timeout unit defaults to seconds.
+         */
+        TimeUnit unit() default TimeUnit.SECONDS;
     }
 
     /**

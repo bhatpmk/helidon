@@ -18,6 +18,7 @@ package io.helidon.codegen;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -128,6 +129,19 @@ public interface RoundContext {
      * @return discovered type information, or empty if the type cannot be discovered
      */
     Optional<TypeInfo> typeInfo(TypeName typeName);
+
+    /**
+     * Checks whether a resolved type comes from prior class output and has no source queued for generation in this round.
+     *
+     * @param type resolved type to check
+     * @return whether the type comes from prior class output
+     * @throws NullPointerException The type is null.
+     */
+    @Api.Internal
+    default boolean isPriorClassOutput(TypeInfo type) {
+        Objects.requireNonNull(type);
+        return false;
+    }
 
     /**
      * Returns the Java type hierarchy resolver for this processing round.

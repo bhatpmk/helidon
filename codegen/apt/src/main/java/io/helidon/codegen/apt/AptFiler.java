@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, 2025 Oracle and/or its affiliates.
+ * Copyright (c) 2023, 2026 Oracle and/or its affiliates.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -25,10 +25,15 @@ import java.io.Writer;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 import javax.annotation.processing.Filer;
+import javax.annotation.processing.FilerException;
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.lang.model.element.Element;
+import javax.lang.model.element.ModuleElement;
+import javax.lang.model.element.TypeElement;
+import javax.lang.model.util.Elements;
 import javax.tools.FileObject;
 import javax.tools.JavaFileObject;
 import javax.tools.StandardLocation;
@@ -42,23 +47,55 @@ import io.helidon.codegen.IndentType;
 import io.helidon.codegen.ManifestResource;
 import io.helidon.codegen.classmodel.ClassModel;
 import io.helidon.common.LazyValue;
+import io.helidon.common.types.TypeInfo;
 import io.helidon.common.types.TypeName;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 class AptFiler implements CodegenFiler {
     private final Filer filer;
+    private final Elements elements;
     private final String indent;
     private final LazyValue<ManifestResource> manifestResource;
 
     AptFiler(ProcessingEnvironment env, CodegenOptions options) {
         this.filer = env.getFiler();
+        this.elements = env.getElementUtils();
 
         IndentType value = CodegenOptions.INDENT_TYPE.value(options);
         int codegenRepeat = CodegenOptions.INDENT_COUNT.value(options);
 
         this.indent = String.valueOf(value.character()).repeat(codegenRepeat);
         this.manifestResource = LazyValue.create(() -> ManifestResource.create(this));
+    }
+
+    @Override
+    public boolean isClassOutput(TypeInfo type) {
+        Objects.requireNonNull(type);
+        if (!(type.originatingElementValue() instanceof TypeElement element)) {
+            return false;
+        }
+        try {
+            JavaFileObject resolved = elements.getFileObjectOf(element);
+            if (resolved == null || resolved.getKind() != JavaFileObject.Kind.CLASS) {
+                return false;
+            }
+            String classPath = elements.getBinaryName(element).toString().replace('.', '/') + ".class";
+            FileObject output;
+            try {
+                output = filer.getResource(StandardLocation.CLASS_OUTPUT, "", classPath);
+            } catch (FilerException _) {
+                // An output for multiple modules may require the module name to locate the class file.
+                ModuleElement module = elements.getModuleOf(element);
+                if (module == null || module.isUnnamed()) {
+                    return false;
+                }
+                output = filer.getResource(StandardLocation.CLASS_OUTPUT, module.getQualifiedName() + "/", classPath);
+            }
+            return resolved.toUri().normalize().equals(output.toUri().normalize());
+        } catch (IOException | UnsupportedOperationException _) {
+            return false;
+        }
     }
 
     @Override

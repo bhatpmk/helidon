@@ -15,10 +15,12 @@
  */
 package io.helidon.data.jdbc.codegen;
 
+import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.BaseStream;
 
 import io.helidon.codegen.CodegenException;
@@ -56,6 +58,8 @@ final class JdbcMethodPlan {
     private final List<String> generatedColumns;
     private final TypeName explicitMapper;
     private final List<TypedElementInfo> recordComponents;
+    private final int fetchSize;
+    private final int queryTimeoutSeconds;
     private String sqlFieldName;
     private String mapperFieldName;
 
@@ -72,6 +76,8 @@ final class JdbcMethodPlan {
      * @param generatedColumns generated columns
      * @param explicitMapper explicit mapper type
      * @param recordComponents validated canonical record components
+     * @param fetchSize explicit fetch size or a negative value when absent
+     * @param queryTimeoutSeconds explicit timeout or a negative value when absent
      */
     private JdbcMethodPlan(TypedElementInfo method,
                            Operation operation,
@@ -82,7 +88,9 @@ final class JdbcMethodPlan {
                            JdbcSqlReference reference,
                            List<String> generatedColumns,
                            TypeName explicitMapper,
-                           List<TypedElementInfo> recordComponents) {
+                           List<TypedElementInfo> recordComponents,
+                           int fetchSize,
+                           int queryTimeoutSeconds) {
         this.method = method;
         this.operation = operation;
         this.returnShape = returnShape;
@@ -93,6 +101,8 @@ final class JdbcMethodPlan {
         this.generatedColumns = generatedColumns;
         this.explicitMapper = explicitMapper;
         this.recordComponents = List.copyOf(recordComponents);
+        this.fetchSize = fetchSize;
+        this.queryTimeoutSeconds = queryTimeoutSeconds;
     }
 
     /**
@@ -131,6 +141,11 @@ final class JdbcMethodPlan {
             operation = Operation.GENERATED_KEYS;
         }
 
+        int fetchSize = statementSetting(method, JdbcCodegenTypes.JDBC_FETCH_SIZE, "value", "@Jdbc.FetchSize");
+        int queryTimeoutSeconds = queryTimeoutSeconds(method);
+        if (fetchSize >= 0 && operation != Operation.QUERY) {
+            throw failure(method, "@Jdbc.FetchSize requires an ordinary query.");
+        }
         validateReturn(method, roundContext.typeHierarchyResolver(), operation, result);
         validateMappedTypeParameters(method, operation, result.mappedType());
         List<String> generatedColumns = generatedColumns(method, generatedKeys);
@@ -158,7 +173,9 @@ final class JdbcMethodPlan {
                                   reference,
                                   generatedColumns,
                                   explicitMapper,
-                                  mapping.recordComponents());
+                                  mapping.recordComponents(),
+                                  fetchSize,
+                                  queryTimeoutSeconds);
     }
 
     /**
@@ -172,12 +189,47 @@ final class JdbcMethodPlan {
         return new CodegenException(message, method.originatingElementValue());
     }
 
+    /**
+     * Normalizes a timeout annotation for generation and inherited contract comparison.
+     *
+     * @param method The repository method supplies the annotation.
+     * @return The timeout is in whole seconds, or a negative value when the annotation is absent.
+     */
+    static int queryTimeoutSeconds(TypedElementInfo method) {
+        return method.findAnnotation(JdbcCodegenTypes.JDBC_QUERY_TIMEOUT).map(annotation -> {
+            long value = annotation.longValue()
+                    .orElseThrow(() -> failure(method, "@Jdbc.QueryTimeout requires a long value."));
+            if (value < 0) {
+                throw failure(method, "The value of @Jdbc.QueryTimeout must be nonnegative.");
+            }
+            TimeUnit unit = annotation.enumValue("unit", TimeUnit.class).orElse(TimeUnit.SECONDS);
+            try {
+                // Duration preserves fractional seconds and detects overflow instead of truncating or saturating.
+                Duration timeout = Duration.of(value, unit.toChronoUnit());
+                if (timeout.getNano() != 0) {
+                    throw failure(method, "The value of @Jdbc.QueryTimeout must convert exactly to whole seconds.");
+                }
+                return Math.toIntExact(timeout.getSeconds());
+            } catch (ArithmeticException _) {
+                throw failure(method, "The value of @Jdbc.QueryTimeout must convert to at most 2147483647 seconds.");
+            }
+        }).orElse(-1);
+    }
+
     TypedElementInfo method() {
         return method;
     }
 
     Operation operation() {
         return operation;
+    }
+
+    int fetchSize() {
+        return fetchSize;
+    }
+
+    int queryTimeoutSeconds() {
+        return queryTimeoutSeconds;
     }
 
     ReturnShape returnShape() {
@@ -244,6 +296,17 @@ final class JdbcMethodPlan {
      */
     void mapperFieldName(String mapperFieldName) {
         this.mapperFieldName = mapperFieldName;
+    }
+
+    private static int statementSetting(TypedElementInfo method, TypeName type, String property, String annotationName) {
+        return method.findAnnotation(type).map(annotation -> {
+            int value = annotation.intValue(property)
+                    .orElseThrow(() -> failure(method, annotationName + " requires an integer value."));
+            if (value < 0) {
+                throw failure(method, "The value of " + annotationName + " must be nonnegative.");
+            }
+            return value;
+        }).orElse(-1);
     }
 
     /**

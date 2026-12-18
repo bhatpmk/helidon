@@ -17,6 +17,7 @@ package io.helidon.tests.integration.data.jdbc.declarative.repository;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 
 import io.helidon.data.Data;
 import io.helidon.data.jdbc.Jdbc;
@@ -44,6 +45,15 @@ public interface ContactRepository {
      */
     @Jdbc.Statement(TestSql.FIND_ALL)
     List<ContactView> findAll();
+
+    /**
+     * Returns all contacts in identifier order using a small fetch size.
+     *
+     * @return contacts
+     */
+    @Jdbc.Statement(TestSql.FIND_ALL)
+    @Jdbc.FetchSize(2)
+    List<ContactView> findAllWithSmallFetchSize();
 
     /**
      * Returns records with projection order and label case differing from record components.
@@ -442,6 +452,18 @@ public interface ContactRepository {
     @Jdbc.Statement(TestSql.RENAME)
     @Jdbc.Execution(Jdbc.ExecutionType.UPDATE)
     int rename(String name, long id);
+
+    /**
+     * Renames one contact with a 1000 millisecond timeout, applied as one JDBC second.
+     *
+     * @param name replacement name
+     * @param id contact identifier
+     * @return update count
+     */
+    @Jdbc.Statement(TestSql.RENAME)
+    @Jdbc.Execution(Jdbc.ExecutionType.UPDATE)
+    @Jdbc.QueryTimeout(value = 1000, unit = TimeUnit.MILLISECONDS)
+    int renameWithQueryTimeout(String name, long id);
 
     /**
      * Renames every contact and returns a large count.

@@ -26,6 +26,7 @@ import java.util.stream.Collectors;
 
 import io.helidon.codegen.classmodel.ClassModel;
 import io.helidon.common.Api;
+import io.helidon.common.types.TypeInfo;
 import io.helidon.common.types.TypeName;
 
 /**
@@ -34,6 +35,19 @@ import io.helidon.common.types.TypeName;
  */
 @Api.Stable
 public interface CodegenFiler {
+    /**
+     * Checks whether the resolved type comes from a class file in the current compiler output directory.
+     *
+     * @param type resolved type to check
+     * @return whether the compiler resolved the type from its class output
+     * @throws NullPointerException The type is null.
+     */
+    @Api.Internal
+    default boolean isClassOutput(TypeInfo type) {
+        Objects.requireNonNull(type);
+        return false;
+    }
+
     /**
      * Write a source file from its {@link io.helidon.codegen.classmodel.ClassModel}.
      *

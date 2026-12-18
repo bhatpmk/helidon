@@ -55,7 +55,12 @@ final class JdbcClientImpl implements JdbcClient {
                    JdbcConnectionLease.Provider leaseProvider,
                    CachePolicy cachePolicy) {
         this.prototype = prototype;
-        this.runner = new JdbcRunner(dataSource, leaseProvider);
+        this.runner = new JdbcRunner(dataSource,
+                                     leaseProvider,
+                                     prototype.statementFetchSize().orElse(JdbcOperation.ABSENT_SETTING),
+                                     prototype.statementQueryTimeout()
+                                             .map(JdbcStatement::timeoutSeconds)
+                                             .orElse(JdbcOperation.ABSENT_SETTING));
         this.cachePolicy = cachePolicy;
         this.parameterCounts = cachePolicy.capacity() == 0 ? null : LruCache.create(cachePolicy.capacity());
     }

@@ -156,6 +156,14 @@ Imperative applications can also configure clients managed by the Service
 Registry in code or create standalone clients. These options are described in
 [JDBC Client Configuration](imperative.md#jdbc-client-configuration).
 
+### Statement Fetch Size and Query Timeout
+
+Clients can configure an optional query fetch size and statement execution
+timeout. Repository methods and imperative statements can override each setting
+independently. Helidon supplies neither value by default.
+[Fetch Size and Query Timeout](statement-settings.md) covers both programming
+models, client configuration, driver requirements, and statement caching.
+
 ## SQL Guidelines
 
 Each repository method or `JdbcClient` terminal method executes one prepared
@@ -258,8 +266,10 @@ Data JDBC uses standard JDBC APIs, but SQL syntax, type conversions, generated
 keys, and transaction behavior can vary by database and driver. Applications
 should verify each database and driver combination that they support.
 
-Connection pooling, timeouts, and properties defined by a database vendor are
-configured through the data source, JDBC driver, connection URL, or database.
+Connection pooling, connection acquisition timeouts, and properties defined by a
+database vendor are configured through the data source, JDBC driver, connection
+URL, or database. Data JDBC exposes the standard JDBC
+[statement execution timeout](statement-settings.md) separately.
 Applications can limit large results in SQL and provide deterministic ordering
 for paging.
 

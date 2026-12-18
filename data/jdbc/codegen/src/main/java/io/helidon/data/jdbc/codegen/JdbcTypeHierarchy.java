@@ -202,14 +202,17 @@ final class JdbcTypeHierarchy {
                 return false;
             }
         }
-        return JdbcExecutionSelection.create(first) == JdbcExecutionSelection.create(second);
+        // Compare the JDBC timeout after conversion so equivalent values in different units share one contract.
+        return JdbcMethodPlan.queryTimeoutSeconds(first) == JdbcMethodPlan.queryTimeoutSeconds(second)
+                && JdbcExecutionSelection.create(first) == JdbcExecutionSelection.create(second);
     }
 
     private static List<TypeName> exactMethodAnnotations() {
-        List<TypeName> annotations = new ArrayList<>(3 + JdbcCodegenTypes.TX_ANNOTATIONS.size());
+        List<TypeName> annotations = new ArrayList<>(4 + JdbcCodegenTypes.TX_ANNOTATIONS.size());
         annotations.add(JdbcCodegenTypes.JDBC_STATEMENT);
         annotations.add(JdbcCodegenTypes.JDBC_GENERATED_KEYS);
         annotations.add(JdbcCodegenTypes.JDBC_ROW_MAPPER);
+        annotations.add(JdbcCodegenTypes.JDBC_FETCH_SIZE);
         annotations.addAll(JdbcCodegenTypes.TX_ANNOTATIONS);
         return List.copyOf(annotations);
     }

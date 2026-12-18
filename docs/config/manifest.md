@@ -289,6 +289,7 @@ See the [root type](config_reference.md).
 - [io.<wbr>helidon.<wbr>data.<wbr>clients.<wbr>jdbc.<wbr>Properties<wbr>Config](io.helidon.data.clients.jdbc.PropertiesConfig.md)
 - [io.<wbr>helidon.<wbr>data.<wbr>clients.<wbr>jdbc.<wbr>properties.<wbr>Jdbc<wbr>Config](io.helidon.data.clients.jdbc.properties.JdbcConfig.md)
 - [io.<wbr>helidon.<wbr>data.<wbr>clients.<wbr>jdbc.<wbr>properties.<wbr>jdbc.<wbr>Parameter<wbr>Count<wbr>Cache<wbr>Config](io.helidon.data.clients.jdbc.properties.jdbc.ParameterCountCacheConfig.md)
+- [io.<wbr>helidon.<wbr>data.<wbr>clients.<wbr>jdbc.<wbr>properties.<wbr>jdbc.<wbr>Statement<wbr>Config](io.helidon.data.clients.jdbc.properties.jdbc.StatementConfig.md)
 - [io.<wbr>helidon.<wbr>metrics.<wbr>Rest<wbr>Request<wbr>Config](io.helidon.metrics.RestRequestConfig.md)
 - [io.<wbr>helidon.<wbr>metrics.<wbr>Timers<wbr>Config](io.helidon.metrics.TimersConfig.md)
 - [io.<wbr>helidon.<wbr>metrics.<wbr>Virtual<wbr>Threads<wbr>Config](io.helidon.metrics.VirtualThreadsConfig.md)
